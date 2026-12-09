@@ -7,7 +7,7 @@ from sqlalchemy.orm import sessionmaker, Session, joinedload
 from sqlalchemy.exc import SQLAlchemyError
 from models import (
     Base, User, Tribe, Item, Inventory, IncomeSource, 
-    Announcement, ScenarioCategory, Scenario, Admin, InviteCode
+    Announcement, ScenarioCategory, Scenario, Admin, InviteCode, BotState
 )
 from config import (
     DATABASE_URL, TRIBES_DATA, SHOP_ITEMS, INCOME_SOURCES, 
@@ -117,32 +117,26 @@ def add_scenario_categories(session: Session):
         session.add(category)
 
 def add_initial_tribes(session: Session):
-    """افزودن قبایل اولیه از TRIBES_DATA"""
-    import unicodedata
-    
-    def _norm(s):
-        return unicodedata.normalize('NFC', s.replace('\u200c', '').replace('\u200d', '').replace(' ', ''))
-    
+    """Add/update initial tribes from config."""
     for team_key, team_data in TRIBES_DATA.items():
         for tribe_data in team_data['tribes']:
             existing = session.query(Tribe).filter(Tribe.tribe_id == tribe_data['tribe_id']).first()
             if existing:
+                existing.name = tribe_data['name']
                 existing.team = team_key
-                existing.is_locked = tribe_data.get('is_private', False)
+                existing.is_locked = tribe_data.get('is_private', True)
+                existing.is_private = tribe_data.get('is_private', True)
                 continue
-            
+
             tribe = Tribe(
                 tribe_id=tribe_data['tribe_id'],
                 name=tribe_data['name'],
                 team=team_key,
-                is_locked=tribe_data.get('is_private', False),
-                is_private=tribe_data.get('is_private', False),
+                is_locked=tribe_data.get('is_private', True),
+                is_private=tribe_data.get('is_private', True),
                 budget=INITIAL_BUDGET
             )
             session.add(tribe)
-
-
-# ━━━━━━━━━━━━━━━━ توابع کاربری ━━━━━━━━━━━━━━━━
 
 def register_user(user_id: int, username: str) -> User:
     """ثبت کاربر جدید"""
@@ -1578,6 +1572,50 @@ def deactivate_invite_code(code: str) -> bool:
             session.commit()
             logger.info(f"✅ کد {code} غیرفعال شد")
             return True
+        return False
+    finally:
+        session.close()
+
+
+# ━━━━━━━━━━━━━━━━━━━━ Bot State (maintenance) ━━━━━━━━━━━━━━━━━━━━
+
+def get_bot_state():
+    """Get bot maintenance state."""
+    session = SessionLocal()
+    try:
+        state = session.query(BotState).first()
+        if not state:
+            state = BotState(is_maintenance=False)
+            session.add(state)
+            session.commit()
+            session.refresh(state)
+        session.expunge(state)
+        return state
+    finally:
+        session.close()
+
+
+def set_maintenance(is_maintenance: bool, updated_by: int = None, message: str = None) -> bool:
+    """Set maintenance mode."""
+    session = SessionLocal()
+    try:
+        state = session.query(BotState).first()
+        if not state:
+            state = BotState()
+            session.add(state)
+
+        state.is_maintenance = is_maintenance
+        state.updated_by = updated_by
+        if message:
+            state.maintenance_message = message
+        state.updated_at = datetime.now()
+
+        session.commit()
+        logger.info(f"Bot maintenance mode: {'ON' if is_maintenance else 'OFF'}")
+        return True
+    except Exception as e:
+        session.rollback()
+        logger.error(f"Error setting maintenance mode: {e}")
         return False
     finally:
         session.close()

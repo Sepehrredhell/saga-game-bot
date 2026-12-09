@@ -194,3 +194,14 @@ class InviteCode(Base):
     used_by = Column(Integer, nullable=True)  # آیدی کاربری که استفاده کرده
     created_at = Column(DateTime, default=datetime.now)
     expires_at = Column(DateTime, nullable=True)  # جدید
+
+
+class BotState(Base):
+    """وضعیت ربات (روشن / تعمیر)"""
+    __tablename__ = "bot_state"
+
+    id = Column(Integer, primary_key=True)
+    is_maintenance = Column(Boolean, default=False)
+    maintenance_message = Column(Text, default="🛠️ ربات در حال تعمیر است. لطفاً بعداً تلاش کنید.")
+    updated_by = Column(Integer, nullable=True)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)

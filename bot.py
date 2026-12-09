@@ -5,7 +5,7 @@
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler, 
-    MessageHandler, filters, ContextTypes, ConversationHandler, TypeHandler
+    MessageHandler, filters, ContextTypes, ConversationHandler, TypeHandler, ApplicationHandlerStop
 )
 from telegram.error import TelegramError
 import logging
@@ -4693,6 +4693,144 @@ async def error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ━━━━━━━━━━━━━━━━━━ تابع اصلی ━━━━━━━━━━━━━━━━━━
 
+
+
+# ━━━━━━━━━━━━━━━━━━━━ Maintenance / Admin commands ━━━━━━━━━━━━━━━━━━━━
+
+async def check_maintenance(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Block non-admin users when maintenance mode is ON."""
+    from telegram.ext import ApplicationHandlerStop
+    try:
+        from database import get_bot_state, is_admin
+
+        state = get_bot_state()
+        if not state or not state.is_maintenance:
+            return
+
+        user_id = None
+        if update.callback_query:
+            user_id = update.callback_query.from_user.id
+        elif update.effective_user:
+            user_id = update.effective_user.id
+
+        # Admins can still use the bot
+        if user_id and is_admin(user_id):
+            return
+
+        text = getattr(state, 'maintenance_message', None) or "🛠️ ربات در حال تعمیر است. لطفاً بعداً تلاش کنید."
+
+        if update.callback_query:
+            try:
+                await update.callback_query.answer(text, show_alert=True)
+            except Exception:
+                pass
+        elif update.message:
+            try:
+                await update.message.reply_text(text)
+            except Exception:
+                pass
+
+        raise ApplicationHandlerStop
+    except ApplicationHandlerStop:
+        raise
+    except Exception as e:
+        logger.exception(f"❌ check_maintenance error: {e}")
+
+
+async def cmd_ping(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: bot status check."""
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        if update.message:
+            await update.message.reply_text("❌ دسترسی غیرمجاز")
+        return
+
+    import time
+    from database import get_bot_state, get_all_users, get_all_tribes
+
+    start = time.time()
+    state = get_bot_state()
+    users_count = len(get_all_users() or [])
+    tribes_count = len(get_all_tribes() or [])
+    latency = (time.time() - start) * 1000
+
+    status = "🛠️ حالت تعمیر" if (state and state.is_maintenance) else "✅ روشن"
+    text = (
+        "🏓 <b>Pong!</b>\n\n"
+        f"📊 وضعیت: {status}\n"
+        f"⏱️ زمان پاسخ: {latency:.0f} ms\n"
+        f"👥 کاربران: {users_count}\n"
+        f"🏰 قبایل: {tribes_count}\n"
+        f"🕐 زمان سرور: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+    )
+
+    await update.message.reply_text(text, parse_mode='HTML')
+
+
+async def cmd_off(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: enable maintenance mode."""
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        if update.message:
+            await update.message.reply_text("❌ دسترسی غیرمجاز")
+        return
+
+    from database import get_bot_state, set_maintenance
+
+    state = get_bot_state()
+    if state and state.is_maintenance:
+        await update.message.reply_text(
+            "🛠️ ربات از قبل در حالت تعمیر است.\nبرای برگشت به حالت عادی: /on"
+        )
+        return
+
+    # Optional custom message: /off پیام دلخواه
+    message = " ".join(context.args).strip() if context.args else None
+    if not message:
+        message = "🛠️ ربات در حال تعمیر است. لطفاً بعداً تلاش کنید."
+
+    ok = set_maintenance(True, updated_by=user.id, message=message)
+    if ok:
+        await update.message.reply_text(
+            "🛠️ <b>ربات به حالت تعمیر رفت</b>\n\n"
+            "📌 کاربران عادی نمی‌تونن استفاده کنن.\n"
+            "📌 ادمین‌ها می‌تونن.\n\n"
+            f"📝 پیام: {safe_html(message)}\n\n"
+            "🔓 برای برگشت: /on\n"
+            "📊 برای چک: /ping",
+            parse_mode='HTML'
+        )
+    else:
+        await update.message.reply_text("❌ خطا در تنظیم حالت تعمیر")
+
+
+async def cmd_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: disable maintenance mode."""
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        if update.message:
+            await update.message.reply_text("❌ دسترسی غیرمجاز")
+        return
+
+    from database import get_bot_state, set_maintenance
+
+    state = get_bot_state()
+    if not state or not state.is_maintenance:
+        await update.message.reply_text(
+            "✅ ربات از قبل روشن است.\nبرای حالت تعمیر: /off"
+        )
+        return
+
+    ok = set_maintenance(False, updated_by=user.id)
+    if ok:
+        await update.message.reply_text(
+            "✅ <b>ربات به حالت عادی برگشت</b>\n\n"
+            "📌 همه کاربران می‌تونن استفاده کنن.\n\n"
+            "📊 برای چک: /ping",
+            parse_mode='HTML'
+        )
+    else:
+        await update.message.reply_text("❌ خطا در برگشت به حالت عادی")
 def main():
     """تابع اصلی برای راه‌اندازی ربات"""
     
@@ -4718,9 +4856,17 @@ def main():
     app = builder.build()
     
     # لاگ همه آپدیت‌ها قبل از هر handler
+    # middleware: maintenance mode (blocks non-admins)
+    app.add_handler(TypeHandler(Update, check_maintenance), group=-100)
+
     app.add_handler(TypeHandler(Update, log_all_updates), group=-1)
 
     # conversation handler برای گردش‌کارهای چندمرحله‌ای
+    # Admin commands (private + groups)
+    app.add_handler(CommandHandler("ping", cmd_ping, filters=filters.ChatType.PRIVATE | filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("off", cmd_off, filters=filters.ChatType.PRIVATE | filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("on", cmd_on, filters=filters.ChatType.PRIVATE | filters.ChatType.GROUPS))
+
     registration_conv = ConversationHandler(
         entry_points=[CommandHandler("start", start)],
         states={

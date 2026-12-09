@@ -33,29 +33,28 @@ TRIBES_DATA = {
     "گرگینه": {
         "color": "🐺",
         "tribes": [
-            {"name": "قبیله سیاه", "tribe_id": "wolves_black", "is_private": False},
-            {"name": "قبیله خاکستری", "tribe_id": "wolves_grey", "is_private": False},
-            {"name": "قبیله سفید", "tribe_id": "wolves_white", "is_private": True},
+            {"name": "قبیله پنجهٔ خون", "tribe_id": "wolves_bloodclaw", "is_private": True},
+            {"name": "قبیله زوزهٔ سایه", "tribe_id": "wolves_shadowhowl", "is_private": True},
+            {"name": "قبیله چشمان سرخ", "tribe_id": "wolves_redeyes", "is_private": True},
         ]
     },
     "خون\u200cآشام": {
         "color": "🧛",
         "tribes": [
-            {"name": "قبیله قدیم", "tribe_id": "vampires_ancient", "is_private": False},
-            {"name": "قبیله نوظهور", "tribe_id": "vampires_modern", "is_private": False},
-            {"name": "قبیله اختصاص", "tribe_id": "vampires_elite", "is_private": True},
+            {"name": "قبیله عهدِ خون", "tribe_id": "vampires_bloodpact", "is_private": True},
+            {"name": "قبیله شبِ ابدی", "tribe_id": "vampires_eternal", "is_private": True},
+            {"name": "قبیله تاجِ خون", "tribe_id": "vampires_bloodcrown", "is_private": True},
         ]
     },
     "انسان": {
         "color": "👤",
         "tribes": [
-            {"name": "سربازان آزاد", "tribe_id": "humans_free", "is_private": False},
-            {"name": "شهر تاریک", "tribe_id": "humans_city", "is_private": False},
-            {"name": "قبیله محرم", "tribe_id": "humans_secret", "is_private": True},
+            {"name": "قبیله آخرین سپیده", "tribe_id": "humans_lastdawn", "is_private": True},
+            {"name": "قبیله زخم‌های فولادی", "tribe_id": "humans_steelwound", "is_private": True},
+            {"name": "قبیله ققنوس خاکستر", "tribe_id": "humans_ashphoenix", "is_private": True},
         ]
     }
 }
-
 # ━━━━━━━━━━━━━━━━━━━━ بخش نظامی کامل (۳۰ نیرو + سلاح/زره اختصاصی + مصرفی برای هر تیم) ━━━━━━━━━━━━━━━━━━━━
 
 WOLF_MILITARY = [
