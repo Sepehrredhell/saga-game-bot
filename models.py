@@ -53,14 +53,15 @@ class Tribe(Base):
 
 
 class Item(Base):
-    """مدل آیتم‌های بازارچه"""
     __tablename__ = "items"
     
     id = Column(Integer, primary_key=True)
-    item_id = Column(String(50), unique=True, nullable=False)
+    item_id = Column(String(50), unique=True, nullable=False)  # شناسه منحصربه‌فرد
     name = Column(String(100), nullable=False)
-    team = Column(String(50), nullable=False)
-    category = Column(String(50), nullable=False)  # سلاح، زره، مصرفی، نیرو
+    team = Column(String(50), nullable=False)  # گرگینه، خون‌آشام، انسان
+    category = Column(String(50), nullable=False)  # نیرو، سلاح، زره، مصرفی
+    subcategory = Column(String(50), nullable=True)  # زمینی، هوایی، دریایی، جاسوسی، حفاظتی
+    power = Column(Integer, default=0)  # قدرت (برای نیروها/سلاح/زره)
     price = Column(Float, nullable=False)
     description = Column(Text)
     created_at = Column(DateTime, default=datetime.now)

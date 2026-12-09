@@ -28,9 +28,24 @@ engine = create_engine(DATABASE_URL, echo=False)
 SessionLocal = sessionmaker(bind=engine)
 
 
+def _ensure_item_columns():
+    """مهاجرت سبک: افزودن ستون‌های جدید items در DB قدیمی"""
+    try:
+        with engine.begin() as conn:
+            rows = conn.exec_driver_sql("PRAGMA table_info(items)").fetchall()
+            cols = {r[1] for r in rows}
+            if 'subcategory' not in cols:
+                conn.exec_driver_sql("ALTER TABLE items ADD COLUMN subcategory VARCHAR(50)")
+            if 'power' not in cols:
+                conn.exec_driver_sql("ALTER TABLE items ADD COLUMN power INTEGER DEFAULT 0")
+    except Exception as e:
+        logger.warning(f"⚠️ migration items columns: {e}")
+
+
 def init_db():
     """مقدار دهی اولیه دیتابیس"""
     Base.metadata.create_all(bind=engine)
+    _ensure_item_columns()
     logger.info("✅ دیتابیس مقدار دهی شد")
     
     session = SessionLocal()
@@ -59,16 +74,28 @@ def add_initial_items(session: Session):
     """افزودن آیتم‌های اولیه به بازارچه"""
     for team, items in SHOP_ITEMS.items():
         for item_data in items:
+            existing = session.query(Item).filter(Item.item_id == item_data["item_id"]).first()
+            if existing:
+                # بروزرسانی فیلدهای جدید در صورت وجود
+                existing.name = item_data.get("name", existing.name)
+                existing.category = item_data.get("category", existing.category)
+                existing.subcategory = item_data.get("subcategory")
+                existing.power = item_data.get("power", 0) or 0
+                existing.price = item_data.get("price", existing.price)
+                existing.description = item_data.get("description", existing.description or "")
+                continue
+
             item = Item(
                 item_id=item_data["item_id"],
                 name=item_data["name"],
                 team=team,
                 category=item_data["category"],
+                subcategory=item_data.get("subcategory"),
+                power=item_data.get("power", 0) or 0,
                 price=item_data["price"],
-                description=item_data["description"]
+                description=item_data.get("description", "")
             )
             session.add(item)
-
 
 def add_scenario_categories(session: Session):
     """افزودن/به روزرسانی دسته بندی های سناریو"""
@@ -203,20 +230,21 @@ def delete_user(user_id: int) -> bool:
 
 
 def get_all_users() -> list:
-    """دریافت تمام کاربران"""
+    """دریافت همه کاربران"""
     session = SessionLocal()
     try:
         users = session.query(User).options(joinedload(User.tribe)).all()
+        result = []
         for user in users:
-            if user.tribe:
-                session.expunge(user.tribe)
-            session.expunge(user)
-        return users
+            try:
+                _ = user.tribe
+                session.expunge(user)
+                result.append(user)
+            except Exception:
+                continue
+        return result
     finally:
         session.close()
-
-
-# ━━━━━━━━━━━━━━━━ توابع قبیلے ━━━━━━━━━━━━━━━━
 
 def create_tribe(tribe_id: str, name: str, team: str, is_private: bool = False, budget: float = None) -> Tribe:
     """ایجاد قبیله جدید"""
@@ -568,15 +596,17 @@ def get_inventory(tribe_id: str):
         if not tribe:
             return []
         items = tribe.inventory
+        result = []
         for inv_item in items:
-            if inv_item.item:
-                session.expunge(inv_item.item)
-            session.expunge(inv_item)
-        session.expunge(tribe)
-        return items
+            try:
+                _ = inv_item.item
+                session.expunge(inv_item)
+                result.append(inv_item)
+            except Exception:
+                continue
+        return result
     finally:
         session.close()
-
 
 def add_to_inventory(tribe_id: str, item_id: str, quantity: int) -> bool:
     """افزودن به انبار"""
@@ -729,7 +759,7 @@ def get_all_income_sources() -> list:
         session.close()
 
 def get_income_source_by_id(source_id: int):
-    """دریافت منبع درآمد بر اساس ID"""
+    """دریافت منبع درآمد با شناسه ID"""
     session = SessionLocal()
     try:
         source = (
@@ -739,13 +769,15 @@ def get_income_source_by_id(source_id: int):
             .first()
         )
         if source:
-            if source.tribe:
-                session.expunge(source.tribe)
-            session.expunge(source)
+            try:
+                _ = source.tribe
+                session.expunge(source)
+            except Exception as e:
+                logger.warning(f"⚠️ خطا در expunge منبع درآمد {source_id}: {e}")
+                return None
         return source
     finally:
         session.close()
-
 
 def upgrade_income_source(tribe_id: str, source_id: int) -> bool:
     """ارتقا منبع درآمد"""
@@ -934,8 +966,8 @@ def save_scenario(tribe_id: str, creator_id: int, category_id: str,
         session.close()
 
 
-def get_scenario(scenario_id: int) -> Scenario:
-    """دریافت سناریو"""
+def get_scenario(scenario_id: int):
+    """دریافت سناریو (با eager load)"""
     session = SessionLocal()
     try:
         scenario = (
@@ -949,17 +981,20 @@ def get_scenario(scenario_id: int) -> Scenario:
             .first()
         )
         if scenario:
-            for rel in (scenario.tribe, scenario.creator, scenario.category):
-                if rel:
-                    session.expunge(rel)
-            session.expunge(scenario)
+            try:
+                _ = scenario.tribe
+                _ = scenario.creator
+                _ = scenario.category
+                session.expunge(scenario)
+            except Exception as e:
+                logger.warning(f"⚠️ خطا در expunge سناریو {scenario_id}: {e}")
+                return None
         return scenario
     finally:
         session.close()
 
-
 def get_pending_scenarios() -> list:
-    """دریافت سناریوهای در انتظار"""
+    """دریافت سناریوهای در انتظار (با eager load)"""
     session = SessionLocal()
     try:
         scenarios = (
@@ -972,18 +1007,24 @@ def get_pending_scenarios() -> list:
             .filter(Scenario.status == "pending")
             .all()
         )
+        result = []
         for scenario in scenarios:
-            for rel in (scenario.tribe, scenario.creator, scenario.category):
-                if rel:
-                    session.expunge(rel)
-            session.expunge(scenario)
-        return scenarios
+            try:
+                # اطمینان از load شدن relationship ها
+                _ = scenario.tribe
+                _ = scenario.creator
+                _ = scenario.category
+                session.expunge(scenario)
+                result.append(scenario)
+            except Exception as e:
+                logger.warning(f"⚠️ خطا در expunge سناریو {scenario.id}: {e}")
+                continue
+        return result
     finally:
         session.close()
 
-
 def get_all_scenarios() -> list:
-    """دریافت تمام سناریوها"""
+    """دریافت همه سناریوها (با eager load)"""
     session = SessionLocal()
     try:
         scenarios = (
@@ -995,12 +1036,20 @@ def get_all_scenarios() -> list:
             )
             .all()
         )
+        result = []
         for scenario in scenarios:
-            session.expunge(scenario)
-        return scenarios
+            try:
+                _ = scenario.tribe
+                _ = scenario.creator
+                _ = scenario.category
+                session.expunge(scenario)
+                result.append(scenario)
+            except Exception as e:
+                logger.warning(f"⚠️ خطا در expunge سناریو {scenario.id}: {e}")
+                continue
+        return result
     finally:
         session.close()
-
 
 def update_scenario_status(scenario_id: int, status: str, notes: str = None) -> bool:
     """به‌روز رسانی وضعیت سناریو"""

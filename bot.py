@@ -95,7 +95,7 @@ user_scenario_state = {}
 # ━━━━━━━━━━━━━━━━━━ توابع کمکی ━━━━━━━━━━━━━━━━━━
 
 def get_main_keyboard():
-    """دریافت صفحه کلید منوی اصلی"""
+    """منوی اصلی (شامل آموزش)"""
     keyboard = [
         [
             InlineKeyboardButton("🎒 خزانه", callback_data="inventory"),
@@ -111,10 +111,10 @@ def get_main_keyboard():
         ],
         [
             InlineKeyboardButton("👤 پروفایل", callback_data="profile"),
+            InlineKeyboardButton("📖 آموزش", callback_data="tutorial")
         ]
     ]
     return InlineKeyboardMarkup(keyboard)
-
 
 def get_back_keyboard(previous_menu="main"):
     """صفحه کلید برگشت"""
@@ -141,62 +141,113 @@ async def send_tribe_notification(context: ContextTypes.DEFAULT_TYPE, tribe_id: 
 
 # ━━━━━━━━━━━━━━━━━━ هندلرهای شروع و ثبت‌نام ━━━━━━━━━━━━━━━━━━
 
+
+async def _safe_edit_text(query, text, reply_markup=None, parse_mode='HTML'):
+    """ویرایش امن پیام - اگر پیام عکس‌دار/غیرقابل‌ویرایش بود، پیام جدید می‌فرستد."""
+    try:
+        await query.edit_message_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+    except Exception as e:
+        error_str = str(e)
+        if "There is no text in the message to edit" in error_str or "message can't be edited" in error_str or "Message to edit not found" in error_str:
+            try:
+                await query.message.reply_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+            except Exception as e2:
+                logger.exception(f"خطا در ارسال پیام جدید: {e2}")
+        elif "Message is not modified" in error_str:
+            pass
+        else:
+            raise
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """هندلر دستور شروع"""
-    query = update.callback_query
-    if query:
-        await query.answer()
+    """هندلر دستور شروع — خوشامدگویی جدید"""
     user = update.effective_user
     existing_user = get_user(user.id)
-    
     is_admin_user = is_admin(user.id)
-    
+
+    first_name = user.first_name or "جنگجو"
+
+    # ─── حالت ۱: کاربر با قبیله ───
     if existing_user and existing_user.tribe_id:
-        # کاربر قبلاً ثبت‌نام شده و قبیله داره
-        keyboard = get_main_keyboard().inline_keyboard
+        tribe = existing_user.tribe
+        team_info = get_team_info(tribe.team)
+        team_emoji = team_info.get('color', '') if team_info else ''
+
+        from config import TEAM_COLORS
+        team_color = TEAM_COLORS.get(tribe.team, {})
+        color_emoji = team_color.get("color_emoji", "⚪")
+        color_name = team_color.get("color_name", "نامشخص")
+
+        text = (
+            f"🌑 <b>خوش برگشتی، {safe_html(first_name)}</b>\n\n"
+            f"🏰 قبیله: {safe_html(tribe.name)} {team_emoji}\n"
+            f"{color_emoji} رنگ تیم: {color_name}\n"
+            f"💰 موجودی: {existing_user.money:,.0f} سکه\n\n"
+            f"سرزمینت منتظر توست..."
+        )
+
+        keyboard = list(get_main_keyboard().inline_keyboard)
         if is_admin_user:
-            keyboard.append([InlineKeyboardButton("⚙️ پنل ادمین", callback_data="admin_panel")])
+            keyboard.append([InlineKeyboardButton("⚫ پنل ادمین", callback_data="admin_panel")])
+
         await context.bot.send_message(
             user.id,
-            f"👋 خوش آمدید {user.first_name}!\n\n"
-            f"شما در قبیله {existing_user.tribe.name} عضو هستید.",
-            reply_markup=InlineKeyboardMarkup(keyboard)
+            text,
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode='HTML'
         )
         return MAIN_MENU
-    
-    elif existing_user:
-        # ثبت‌نام شده ولی قبیله نداره
-        keyboard = [
-            [InlineKeyboardButton("🎮 شروع بازی (انتخاب تیم)", callback_data="start_game")],
-        ]
-        if is_admin_user:
-            keyboard.append([InlineKeyboardButton("⚙️ پنل ادمین", callback_data="admin_panel")])
-        
-        await context.bot.send_message(
-            user.id,
-            "👋 خوش آمدید به بازی SAGA! 🎮\n\n"
-            "لطفاً یکی از گزینه‌ها را انتخاب کنید:",
-            reply_markup=InlineKeyboardMarkup(keyboard)
-        )
-        return MAIN_MENU
-    
-    else:
-        # کاربر جدید
+
+    # ─── حالت ۲ و ۳: کاربر بدون قبیله (جدید یا ثبت‌نام‌شده) ───
+    if not existing_user:
         register_user(user.id, user.first_name)
-        keyboard = [
-            [InlineKeyboardButton("🎮 شروع بازی (انتخاب تیم)", callback_data="start_game")],
-        ]
-        if is_admin_user:
-            keyboard.append([InlineKeyboardButton("⚙️ پنل ادمین", callback_data="admin_panel")])
-        
+
+    text = (
+        f"🌑 <b>به دنیای SAGA خوش آمدی، {safe_html(first_name)}</b>\n\n"
+        f"در سرزمینی که جنگ همه چیز را بلعیده،\n"
+        f"سه تیم برای بقا می‌جنگند:\n\n"
+        f"🐺 <b>گرگینه‌ها</b> — وحشی، سریع، بی‌رحم\n"
+        f"🧛 <b>خون‌آشام‌ها</b> — قدیمی، مرموز، تشنه\n"
+        f"👤 <b>انسان‌ها</b> — ضعیف ولی متحد\n\n"
+        f"⚔️ <b>انتخاب با توست...</b>\n"
+        f"اما یادت باشه: هر انتخابی، بهایی دارد."
+    )
+
+    keyboard = [
+        [InlineKeyboardButton("🟣 شروع بازی (انتخاب تیم)", callback_data="start_game")],
+        [InlineKeyboardButton("📖 آموزش بازی", callback_data="tutorial")],
+    ]
+
+    if is_admin_user:
+        keyboard.append([InlineKeyboardButton("⚫ پنل ادمین", callback_data="admin_panel")])
+
+    # ارسال با عکس (اگه file_id تنظیم شده)
+    from config import WELCOME_BANNER_FILE_ID
+    if WELCOME_BANNER_FILE_ID and not WELCOME_BANNER_FILE_ID.startswith("AgACAgQAAxkBAAI...") and not WELCOME_BANNER_FILE_ID.startswith("PASTE_"):
+        try:
+            await context.bot.send_photo(
+                user.id,
+                photo=WELCOME_BANNER_FILE_ID,
+                caption=text,
+                reply_markup=InlineKeyboardMarkup(keyboard),
+                parse_mode='HTML'
+            )
+        except Exception as e:
+            logger.warning(f"⚠️ ارسال عکس ناموفق: {e} — fallback به متن")
+            await context.bot.send_message(
+                user.id,
+                text,
+                reply_markup=InlineKeyboardMarkup(keyboard),
+                parse_mode='HTML'
+            )
+    else:
         await context.bot.send_message(
             user.id,
-            "👋 خوش آمدید به بازی SAGA! 🎮\n\n"
-            "این بازی یک دنیای پیچیده از درگیری‌های سیاسی و جنگی است.\n\n"
-            "لطفاً یکی از گزینه‌ها را انتخاب کنید:",
-            reply_markup=InlineKeyboardMarkup(keyboard)
+            text,
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode='HTML'
         )
-        return MAIN_MENU
+
+    return MAIN_MENU
 
 
 async def start_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -211,7 +262,7 @@ async def start_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
             callback_data=f"team_{team_name}"
         )])
     
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "🎮 لطفاً یک تیم انتخاب کنید:",
         reply_markup=InlineKeyboardMarkup(keyboard)
     )
@@ -219,12 +270,12 @@ async def start_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _show_team_tribes(query, context, team_name: str):
-    """نمایش لیست کشورهای یک تیم (بدون نیاز به query.data)"""
+    """نمایش لیست کشورهای یک تیم (با رنگ)"""
     try:
         import unicodedata
         def _norm(s):
             return unicodedata.normalize('NFC', s.replace('\u200c', '').replace('\u200d', '').replace(' ', ''))
-        
+
         team_info = None
         actual_key = None
         for key in TRIBES_DATA:
@@ -232,26 +283,33 @@ async def _show_team_tribes(query, context, team_name: str):
                 team_info = TRIBES_DATA[key]
                 actual_key = key
                 break
-        
+
         if not team_info:
             await query.answer("❌ تیم یافت نشد!", show_alert=True)
             return SELECTING_TEAM
-        
+
         context.user_data['team'] = actual_key
-        
+
+        from config import TEAM_COLORS
+        team_color = TEAM_COLORS.get(actual_key, {})
+        color_emoji = team_color.get("color_emoji", "⚪")
+        color_name = team_color.get("color_name", "")
+
         keyboard = []
         for tribe_data in team_info['tribes']:
             tribe_obj = get_tribe(tribe_data['tribe_id'])
             display_name = tribe_obj.name if tribe_obj else tribe_data['name']
             lock_icon = " 🔒" if (tribe_obj and tribe_obj.is_locked) else ""
             keyboard.append([InlineKeyboardButton(
-                f"{display_name}{lock_icon}",
+                f"{color_emoji} {display_name}{lock_icon}",
                 callback_data=f"tribe_{tribe_data['tribe_id']}"
             )])
         keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="back_team")])
-        
-        await query.edit_message_text(
-            f"تیم {team_info['color']} {safe_html(actual_key)} انتخاب شد.\n\nلطفاً یک کشور انتخاب کنید:",
+
+        await _safe_edit_text(query, 
+            f"{team_info['color']} <b>تیم {safe_html(actual_key)}</b> {color_emoji}\n"
+            f"رنگ تیم: {color_name}\n\n"
+            f"لطفاً یک کشور انتخاب کنید:",
             reply_markup=InlineKeyboardMarkup(keyboard),
             parse_mode='HTML'
         )
@@ -297,7 +355,7 @@ async def select_tribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         if tribe.is_locked:
             context.user_data['selected_tribe'] = tribe_id
-            await query.edit_message_text(
+            await _safe_edit_text(query, 
                 f"🔒 <b>این کشور رزرو شده است</b>\n\n"
                 f"🏰 {safe_html(tribe.name)} {team_info['color']}\n\n"
                 f"برای ورود، کد دعوت را وارد کنید:\n"
@@ -313,7 +371,7 @@ async def select_tribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
         success = assign_user_to_tribe(query.from_user.id, tribe_id)
         
         if success:
-            await query.edit_message_text(
+            await _safe_edit_text(query, 
                 f"✅ شما به کشور {safe_html(tribe.name)} {team_info['color']} وارد شدید!\n\n"
                 f"💰 بودجه شروعی: 5000 سکه\n\nمنوی اصلی:",
                 reply_markup=get_main_keyboard(),
@@ -401,6 +459,69 @@ async def enter_invite_code(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ━━━━━━━━━━━━━━━━━━ منوی اصلی ━━━━━━━━━━━━━━━━━━
 
+async def tutorial(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """نمایش لیست موضوعات آموزش"""
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+    try:
+        from config import TUTORIAL_TOPICS
+
+        text = (
+            "📖 <b>آموزش بازی SAGA</b>\n\n"
+            "لطفاً یک موضوع را انتخاب کنید:\n\n"
+            "<blockquote>"
+            "📚 هر بخش رو با جزئیات کامل توضیح دادیم.\n"
+            "روی هر دکمه بزن تا آموزش کاملش رو ببینی."
+            "</blockquote>"
+        )
+
+        keyboard = []
+        for topic_key, topic_data in TUTORIAL_TOPICS.items():
+            keyboard.append([InlineKeyboardButton(
+                f"{topic_data['emoji']} {topic_data['title']}",
+                callback_data=f"tut_{topic_key}"
+            )])
+
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")])
+
+        if query:
+            await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        else:
+            await update.effective_chat.send_message(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ tutorial error: {e}")
+        return MAIN_MENU
+
+
+async def tutorial_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """نمایش آموزش یک موضوع خاص"""
+    query = update.callback_query
+    await query.answer()
+
+    try:
+        from config import TUTORIAL_TOPICS
+
+        topic_key = query.data.replace("tut_", "")
+        topic = TUTORIAL_TOPICS.get(topic_key)
+
+        if not topic:
+            await query.answer("❌ موضوع یافت نشد", show_alert=True)
+            return MAIN_MENU
+
+        text = topic['content']
+
+        keyboard = [[InlineKeyboardButton("◀️ بازگشت به آموزش", callback_data="tutorial")]]
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ tutorial_topic error: {e}")
+        return MAIN_MENU
+
 async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """منوی اصلی"""
     query = update.callback_query
@@ -426,13 +547,13 @@ async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     
     if query:
-        await query.edit_message_text(text, reply_markup=get_main_keyboard(), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=get_main_keyboard(), parse_mode='HTML')
     else:
         await update.effective_chat.send_message(text, reply_markup=get_main_keyboard(), parse_mode='HTML')
     
     # بررسی اینکه آیا کاربر ادمین است
     if is_admin(update.effective_user.id):
-        keyboard = get_main_keyboard().inline_keyboard
+        keyboard = list(get_main_keyboard().inline_keyboard)
         keyboard.append([InlineKeyboardButton("⚙️ پنل ادمین", callback_data="admin_panel")])
         new_markup = InlineKeyboardMarkup(keyboard)
         
@@ -468,141 +589,284 @@ async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📅 تاریخ پیوستن: {user.created_at.strftime('%Y-%m-%d')}\n"
     )
     
-    await query.edit_message_text(text, reply_markup=get_back_keyboard("main"), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=get_back_keyboard("main"), parse_mode='HTML')
     return MAIN_MENU
 
 
 # ━━━━━━━━━━━━━━━━━━ بخش خزانه ━━━━━━━━━━━━━━━━━━
 
 async def show_inventory(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """نمایش خزانه و دارایی‌ها"""
+    """نمایش انبار/خزانه (گروه‌بندی نیروها بر اساس subcategory)"""
     query = update.callback_query
-    if query:
-        await query.answer()
-    logger.info(f"📥 show_inventory: {query.data} | user={query.from_user.id}")
-    
-    user = get_user(update.effective_user.id)
-    if not user:
+    await query.answer()
+    try:
+        user = get_user(update.effective_user.id)
+        if not user or not user.tribe_id:
+            await _safe_edit_text(query, "❌ شما به قبیله‌ای تعلق ندارید", parse_mode='HTML')
+            return MAIN_MENU
+
+        inventory = get_inventory(user.tribe.tribe_id)
+        if not inventory:
+            text = "📦 <b>خزانه شما خالی است!</b>"
+            keyboard = [[InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]]
+            await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+            return MAIN_MENU
+
+        # گروه‌بندی
+        forces = {}
+        others = {}
+        for inv in inventory:
+            item = inv.item
+            if not item:
+                continue
+            if item.category == "نیرو":
+                sub = item.subcategory or "سایر"
+                forces.setdefault(sub, []).append(inv)
+            else:
+                others.setdefault(item.category, []).append(inv)
+
+        text = f"📦 <b>خزانه قبیله {safe_html(user.tribe.name)}</b>\n\n"
+
+        order = ["زمینی", "هوایی", "دریایی", "جاسوسی", "حفاظتی", "سایر"]
+        for sub in order:
+            items = forces.get(sub, [])
+            if not items:
+                continue
+            text += f"<b>🔹 نیروهای {sub}:</b>\n"
+            for inv in items:
+                pwr = getattr(inv.item, 'power', 0) or 0
+                text += f"  • {safe_html(inv.item.name)} (قدرت {pwr}) × {inv.quantity}\n"
+            text += "\n"
+
+        for cat, items in others.items():
+            text += f"<b>🔸 {safe_html(cat)}:</b>\n"
+            for inv in items:
+                text += f"  • {safe_html(inv.item.name)} × {inv.quantity}\n"
+            text += "\n"
+
+        keyboard = [[InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]]
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
-    
-    tribe = user.tribe
-    inventory = get_inventory(tribe.tribe_id)
-    
-    text = f"🎒 <b>خزانه {tribe.name}</b>\n\n"
-    text += f"💰 موجودی: {user.money:,.0f} سکه\n"
-    text += f"🏦 بودجه قبیله: {tribe.budget:,.0f} سکه\n\n"
-    
-    if not inventory:
-        text += "📦 انبار خالی است.\n"
-    else:
-        # دسته‌بندی آیتم‌ها
-        categories = {}
-        for inv_item in inventory:
-            category = inv_item.item.category
-            if category not in categories:
-                categories[category] = []
-            categories[category].append(inv_item)
-        
-        for category, items in categories.items():
-            text += f"\n<b>{category}:</b>\n"
-            for inv_item in items:
-                text += f"  • {inv_item.item.name}: {inv_item.quantity} عدد\n"
-    
-    keyboard = [[InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]]
-    
-    if query:
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    else:
-        await update.effective_chat.send_message(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    
-    return MAIN_MENU
-
-
-# ━━━━━━━━━━━━━━━━━━ بخش بازارچه ━━━━━━━━━━━━━━━━━━
+    except Exception as e:
+        logger.exception(f"❌ show_inventory error: {e}")
+        return MAIN_MENU
 
 async def show_shop(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """نمایش بازارچه"""
+    """نمایش منوی فیلتر بازارچه"""
     query = update.callback_query
     if query:
         await query.answer()
-    logger.info(f"📥 show_shop: {query.data} | user={query.from_user.id}")
-    
-    user = get_user(update.effective_user.id)
-    if not user:
+
+    try:
+        user = get_user(update.effective_user.id)
+        if not user or not user.tribe_id:
+            if query:
+                await _safe_edit_text(query, "❌ شما به قبیله‌ای تعلق ندارید", parse_mode='HTML')
+            return MAIN_MENU
+
+        tribe = user.tribe
+        items = get_shop_items(tribe.team)  # فقط آیتم‌های تیم خودش
+
+        def count_cat(cat, sub=None):
+            return len([i for i in items if i.category == cat and (sub is None or i.subcategory == sub)])
+
+        counts = {
+            "زمینی": count_cat("نیرو", "زمینی"),
+            "هوایی": count_cat("نیرو", "هوایی"),
+            "دریایی": count_cat("نیرو", "دریایی"),
+            "جاسوسی": count_cat("نیرو", "جاسوسی"),
+            "حفاظتی": count_cat("نیرو", "حفاظتی"),
+            "سلاح": count_cat("سلاح"),
+            "زره": count_cat("زره"),
+            "مصرفی": count_cat("مصرفی"),
+        }
+
+        text = (
+            f"🛒 <b>بازارچه {safe_html(tribe.team)}</b>\n\n"
+            f"💰 موجودی: {user.money:,.0f} سکه\n\n"
+            f"لطفاً یک دسته را انتخاب کنید:"
+        )
+
+        keyboard = [
+            [InlineKeyboardButton(f"🏞️ زمینی ({counts['زمینی']})", callback_data="shop_cat_زمینی")],
+            [InlineKeyboardButton(f"🦅 هوایی ({counts['هوایی']})", callback_data="shop_cat_هوایی")],
+            [InlineKeyboardButton(f"🌊 دریایی ({counts['دریایی']})", callback_data="shop_cat_دریایی")],
+            [InlineKeyboardButton(f"🕵️ جاسوسی ({counts['جاسوسی']})", callback_data="shop_cat_جاسوسی")],
+            [InlineKeyboardButton(f"🛡️ حفاظتی ({counts['حفاظتی']})", callback_data="shop_cat_حفاظتی")],
+            [InlineKeyboardButton(f"🗡️ سلاح ({counts['سلاح']})", callback_data="shop_cat_سلاح")],
+            [InlineKeyboardButton(f"🛡️ زره ({counts['زره']})", callback_data="shop_cat_زره")],
+            [InlineKeyboardButton(f"💊 مصرفی ({counts['مصرفی']})", callback_data="shop_cat_مصرفی")],
+            [InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]
+        ]
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
-    
-    tribe = user.tribe
-    items = get_shop_items(tribe.team)
-    
-    text = f"🛒 <b>بازارچه {tribe.team}</b>\n\n"
-    text += f"💰 موجودی: {user.money:,.0f} سکه\n\n"
-    
-    if not items:
-        text += "📦 آیتمی در دسترس نیست.\n"
-        keyboard = [[InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]]
-    else:
-        # دسته‌بندی آیتم‌ها
-        categories = {}
-        for item in items:
-            if item.category not in categories:
-                categories[item.category] = []
-            categories[item.category].append(item)
-        
-        for category, cat_items in categories.items():
-            text += f"<b>{category}:</b>\n"
-            for item in cat_items:
-                text += f"  • {item.name}: {item.price:,.0f} سکه\n"
-        
-        text += "\nلطفاً یک آیتم را انتخاب کنید:"
-        
-        # صفحه کلید
+    except Exception as e:
+        logger.exception(f"❌ show_shop error: {e}")
+        return MAIN_MENU
+
+async def show_shop_category(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """نمایش آیتم‌های یک دسته خاص (با Pagination برای > 5 و Blockquote)"""
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+    try:
+        # استخراج دسته (با پشتیبانی از صفحه)
+        data = query.data
+        if data.startswith("shop_cat_page_"):
+            # فرمت: shop_cat_page_{category}_{page}
+            parts = data.replace("shop_cat_page_", "").rsplit("_", 1)
+            category_name = parts[0]
+            page = int(parts[1])
+        else:
+            category_name = data.replace("shop_cat_", "")
+            page = context.user_data.get(f'shop_page_{category_name}', 0)
+
+        user = get_user(query.from_user.id)
+        if not user or not user.tribe_id:
+            await query.answer("❌ شما به قبیله‌ای تعلق ندارید!", show_alert=True)
+            return MAIN_MENU
+        items = get_shop_items(user.tribe.team)
+
+        # فیلتر
+        if category_name in ("مصرفی", "سلاح", "زره"):
+            cat_items = [i for i in items if i.category == category_name]
+        else:
+            cat_items = [i for i in items if i.category == "نیرو" and i.subcategory == category_name]
+
+        # تعیین تعداد در صفحه
+        ITEMS_PER_PAGE = 5
+        total_items = len(cat_items)
+        use_pagination = total_items > ITEMS_PER_PAGE
+
+        if use_pagination:
+            total_pages = (total_items + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE
+            if page < 0:
+                page = 0
+            if page >= total_pages:
+                page = total_pages - 1
+
+            start_idx = page * ITEMS_PER_PAGE
+            end_idx = start_idx + ITEMS_PER_PAGE
+            page_items = cat_items[start_idx:end_idx]
+            start_num = start_idx + 1
+        else:
+            total_pages = 1
+            page = 0
+            page_items = cat_items
+            start_num = 1
+
+        # ساخت متن
+        text = f"🛒 <b>بازارچه: {safe_html(category_name)}</b>\n"
+        text += f"💰 موجودی: {user.money:,.0f} سکه\n"
+        if use_pagination:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += "━━━━━━━━━━━━━━━━━━━\n\n"
+
         keyboard = []
-        for item in items:
+
+        for idx, item in enumerate(page_items, start=start_num):
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(item.name)}</b>\n"
+
+            if item.category == "نیرو":
+                text += f"⚡ قدرت: {getattr(item, 'power', 0) or 0}"
+                sub = getattr(item, 'subcategory', None)
+                if sub:
+                    text += f" | 📍 {safe_html(sub)}"
+                text += "\n"
+
+            text += f"💵 قیمت: {item.price:,.0f} سکه\n"
+            if item.description:
+                text += f"📝 {safe_html(item.description)}\n"
+            text += "</blockquote>\n"
+
             keyboard.append([InlineKeyboardButton(
-                f"{item.name} ({item.price:,.0f})",
+                f"🛒 {idx}. {item.name} — {item.price:,.0f}",
                 callback_data=f"shop_item_{item.item_id}"
             )])
-        keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")])
-    
-    if query:
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    else:
-        await update.effective_chat.send_message(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    
-    return MAIN_MENU
 
+        if not cat_items:
+            text += "❌ آیتمی در این دسته یافت نشد.\n"
+
+        # دکمه‌های Pagination (فقط اگه لازم بود)
+        if use_pagination:
+            nav_buttons = []
+            if page > 0:
+                nav_buttons.append(InlineKeyboardButton(
+                    "⬅️ قبلی",
+                    callback_data=f"shop_cat_page_{category_name}_{page - 1}"
+                ))
+
+            nav_buttons.append(InlineKeyboardButton(
+                f"📄 {page + 1}/{total_pages}",
+                callback_data="shop_noop"
+            ))
+
+            if page < total_pages - 1:
+                nav_buttons.append(InlineKeyboardButton(
+                    "بعدی ➡️",
+                    callback_data=f"shop_cat_page_{category_name}_{page + 1}"
+                ))
+
+            keyboard.append(nav_buttons)
+
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت به دسته‌ها", callback_data="shop")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ show_shop_category error: {e}")
+        return MAIN_MENU
+
+
+async def shop_noop(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """دکمه غیرفعال (شماره صفحه)"""
+    query = update.callback_query
+    await query.answer()
+    return MAIN_MENU
 
 async def shop_item_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """انتخاب آیتم برای خرید"""
     query = update.callback_query
     await query.answer()
-    logger.info(f"📥 shop_item_selected: {query.data} | user={query.from_user.id}")
-    
-    item_id = query.data.replace("shop_item_", "")
-    item = get_item(item_id)
-    
-    if not item:
-        await query.answer("❌ آیتم یافت نشد!")
-        return MAIN_MENU
-    
-    context.user_data['selected_item'] = item_id
-    context.user_data['selected_item_name'] = item.name
-    context.user_data['selected_item_price'] = item.price
-    
-    text = (
-        f"🛒 <b>خرید {item.name}</b>\n\n"
-        f"📝 توضیح: {item.description}\n"
-        f"💵 قیمت: {item.price:,.0f} سکه برای هر عدد\n\n"
-        f"چند عدد می‌خواهید؟\n"
-        f"(عدد را وارد کنید)"
-    )
-    
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[
-        InlineKeyboardButton("◀️ بازگشت", callback_data="back_shop")
-    ]]), parse_mode='HTML')
-    
-    return SHOP_ENTERING_QUANTITY
 
+    try:
+        item_id = query.data.replace("shop_item_", "")
+        item = get_item(item_id)
+
+        if not item:
+            await query.answer("❌ آیتم یافت نشد!", show_alert=True)
+            return MAIN_MENU
+
+        context.user_data['selected_item'] = item_id
+        context.user_data['selected_item_name'] = item.name
+        context.user_data['selected_item_price'] = item.price
+
+        text = f"🛒 <b>خرید {safe_html(item.name)}</b>\n\n"
+        text += "<blockquote>"
+        if item.category == "نیرو":
+            text += f"⚡ قدرت: {getattr(item, 'power', 0) or 0}\n"
+            text += f"📍 دسته: {safe_html(getattr(item, 'subcategory', None) or 'نامشخص')}\n"
+        text += f"💵 قیمت واحد: {item.price:,.0f} سکه\n"
+        if item.description:
+            text += f"📝 {safe_html(item.description)}\n"
+        text += "</blockquote>\n\n"
+        text += "چند عدد می‌خواهید؟ (عدد را وارد کنید)"
+
+        back_cat = getattr(item, 'subcategory', None) or item.category
+        await _safe_edit_text(
+            query, text,
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("◀️ بازگشت", callback_data=f"shop_cat_{back_cat}")
+            ]]),
+            parse_mode='HTML'
+        )
+        return SHOP_ENTERING_QUANTITY
+    except Exception as e:
+        logger.exception(f"❌ shop_item_selected error: {e}")
+        return MAIN_MENU
 
 async def enter_shop_quantity(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """ورود تعداد خرید"""
@@ -694,7 +958,7 @@ async def confirm_buy(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         if success:
             update_user_money(user.user_id, total_price, "remove")
-            await query.edit_message_text(
+            await _safe_edit_text(query, 
                 f"✅ خرید موفق!\n\n"
                 f"📦 {quantity} عدد {item.name} به انبار اضافه شد.\n"
                 f"💰 موجودی جدید: {user.money - total_price:,.0f} سکه",
@@ -717,43 +981,59 @@ async def confirm_buy(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ━━━━━━━━━━━━━━━━━━ بخش معادن ━━━━━━━━━━━━━━━━━━
 
 async def show_income_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """نمایش منوی معادن"""
+    """نمایش منوی معادن (تجمیع شده)"""
     query = update.callback_query
     if query:
         await query.answer()
-    logger.info(f"📥 show_income_menu: {query.data} | user={query.from_user.id}")
-    
-    user = get_user(update.effective_user.id)
-    if not user:
-        return MAIN_MENU
-    
-    tribe = user.tribe
-    sources = get_income_sources(tribe.tribe_id)
-    
-    text = f"💎 <b>معادن و درآمد {tribe.name}</b>\n\n"
-    text += f"🏦 بودجه قبیله: {tribe.budget:,.0f} سکه\n\n"
-    
-    if not sources:
-        text += "📦 معدن فعالی وجود ندارد.\n"
-    else:
-        for source in sources:
-            daily_income = source.base_income
-            text += f"\n<b>{source.source_name}</b>\n"
-            text += f"  📊 سطح: {source.level}\n"
-            text += f"  💰 درآمد روزانه: {daily_income:,.0f} سکه\n"
-    
-    keyboard = [
-        [InlineKeyboardButton("🆕 خرید معدن جدید", callback_data="buy_income")],
-        [InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]
-    ]
-    
-    if query:
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    else:
-        await update.effective_chat.send_message(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    
-    return MAIN_MENU
 
+    try:
+        user = get_user(update.effective_user.id)
+        if not user or not user.tribe_id:
+            if query:
+                await _safe_edit_text(query, "❌ شما به قبیله‌ای تعلق ندارید", parse_mode='HTML')
+            return MAIN_MENU
+
+        tribe = user.tribe
+        sources = get_income_sources(tribe.tribe_id)
+
+        text = f"💎 <b>معادن و درآمد {safe_html(tribe.name)}</b>\n\n"
+        text += f"🏦 بودجه قبیله: {tribe.budget:,.0f} سکه\n"
+
+        if not sources:
+            text += "\n📦 معدن فعالی وجود ندارد.\n"
+        else:
+            # تجمیع بر اساس source_id
+            aggregated = {}
+            for src in sources:
+                key = getattr(src, 'source_id', None) or src.source_name
+                if key not in aggregated:
+                    aggregated[key] = {
+                        'name': src.source_name,
+                        'base_income': src.base_income or 0,
+                        'count': 0,
+                        'total_income': 0
+                    }
+                aggregated[key]['count'] += 1
+                aggregated[key]['total_income'] += (src.base_income or 0)
+
+            text += "\n"
+            for key, data in aggregated.items():
+                text += "<blockquote>"
+                text += f"<b>{safe_html(data['name'])}</b> × {data['count']}\n"
+                text += f"📊 درآمد هر معدن: {data['base_income']:,.0f} سکه/روز\n"
+                text += f"💰 درآمد کل: {data['total_income']:,.0f} سکه/روز\n"
+                text += "</blockquote>\n"
+
+        keyboard = [
+            [InlineKeyboardButton("🆕 خرید معدن جدید", callback_data="buy_income")],
+            [InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]
+        ]
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ show_income_menu error: {e}")
+        return MAIN_MENU
 
 async def buy_income(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """خرید معدن جدید"""
@@ -781,7 +1061,7 @@ async def buy_income(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="income")])
         
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ buy_income error: {e}")
@@ -819,7 +1099,7 @@ async def buy_income_select(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data['buy_income_source_id'] = source_id
         context.user_data['buy_income_source_name'] = source_name
         
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             f"💎 <b>خرید {source_name}</b>\n\n"
             f"💵 قیمت هر عدد: {price:,.0f} سکه\n\n"
             f"چند عدد می\u200cخواهید؟\n(عدد را وارد کنید)",
@@ -943,7 +1223,7 @@ async def confirm_buy_income(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if success_count > 0:
             actual_price = source_info['base_income'] * 5 * success_count
             update_tribe_budget(tribe.tribe_id, actual_price, "remove")
-            await query.edit_message_text(
+            await _safe_edit_text(query, 
                 f"✅ <b>خرید موفق!</b>\n\n"
                 f"📛 معدن: {source_name}\n"
                 f"🔢 تعداد: {success_count}\n"
@@ -974,7 +1254,7 @@ async def claim_income(update: Update, context: ContextTypes.DEFAULT_TYPE):
     income = claim_daily_income(tribe.tribe_id)
     
     if income > 0:
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             f"💰 <b>درآمد دریافت شد!</b>\n\n"
             f"💵 مبلغ: {income:,.0f} سکه\n"
             f"🏦 بودجه جدید: {tribe.budget + income:,.0f} سکه",
@@ -1012,7 +1292,7 @@ async def announcement_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [[InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]]
     
     if query:
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     else:
         await update.effective_chat.send_message(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     
@@ -1141,7 +1421,7 @@ async def scenario_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")])
         
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ scenario_menu error: {e}")
@@ -1175,7 +1455,7 @@ async def new_scenario(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")])
     
     if query:
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     else:
         await update.effective_chat.send_message(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     
@@ -1204,7 +1484,7 @@ async def scenario_select_operation(update: Update, context: ContextTypes.DEFAUL
         )])
     keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")])
     
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -1278,7 +1558,7 @@ async def scenario_select_forces(update: Update, context: ContextTypes.DEFAULT_T
 
     markup = InlineKeyboardMarkup(keyboard)
     if query:
-        await query.edit_message_text(text, reply_markup=markup, parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=markup, parse_mode='HTML')
     else:
         await update.effective_chat.send_message(text, reply_markup=markup, parse_mode='HTML')
     return SCENARIO_SELECT_FORCES
@@ -1305,7 +1585,7 @@ async def add_force_to_scenario(update: Update, context: ContextTypes.DEFAULT_TY
         }
 
     context.user_data['adding_force_item_id'] = item_id
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         f"چند عدد {item.name} را می‌خواهید انتخاب کنید؟\n"
         f"(عدد را وارد کنید)",
         reply_markup=InlineKeyboardMarkup([[
@@ -1427,55 +1707,95 @@ async def scenario_type_selected(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def _show_forces_selection(query, context, user_id):
-    """نمایش لیست نیروهای موجود + انتخابشدهها"""
+    """نمایش لیست نیروهای موجود + انتخاب‌شده‌ها (بر اساس subcategory)"""
     try:
         state = user_scenario_state.get(user_id, {})
         selected = state.get('selected_forces', {})
-        
+
         user = get_user(user_id)
         tribe = user.tribe
         inventory = get_inventory(tribe.tribe_id)
-        
-        force_items = [inv for inv in inventory if inv.item.category == "نیرو"]
-        
+
+        # فیلتر: فقط نیروها
+        force_items = [inv for inv in inventory if inv.item and inv.item.category == "نیرو"]
+
+        # گروه‌بندی بر اساس subcategory
+        groups = {
+            "زمینی": [],
+            "هوایی": [],
+            "دریایی": [],
+            "جاسوسی": [],
+            "حفاظتی": [],
+            "سایر": [],
+        }
+
+        for inv in force_items:
+            subcat = inv.item.subcategory or "سایر"
+            if subcat not in groups:
+                groups[subcat] = []
+            groups[subcat].append(inv)
+
         text = f"⚔️ <b>سناریو: {safe_html(state.get('category_name', ''))}</b>\n\n"
-        
-        if not force_items:
-            text += "📦 هیچ نیرویی در خزانه ندارید.\n"
-        else:
-            text += "<b>نیروهای موجود:</b>\n"
-            for inv in force_items:
+        text += f"💰 بودجه: {user.money:,.0f} سکه\n\n"
+
+        has_any = False
+        for subcat_name, items in groups.items():
+            available = []
+            for inv in items:
                 selected_qty = selected.get(inv.item.item_id, 0)
                 remaining = inv.quantity - selected_qty
-                text += f"• {safe_html(inv.item.name)}: {remaining} (انتخابشده: {selected_qty})\n"
-        
+                if remaining > 0:
+                    available.append((inv, remaining, selected_qty))
+            if not available:
+                continue
+            has_any = True
+            text += f"<b>🔹 {subcat_name}:</b>\n"
+            for inv, remaining, selected_qty in available:
+                pwr = getattr(inv.item, 'power', 0) or 0
+                text += f"  • {safe_html(inv.item.name)} (قدرت {pwr}): {remaining} (انتخاب‌شده: {selected_qty})\n"
+            text += "\n"
+
+        if not has_any and not selected:
+            text += "❌ نیرویی در انبار شما موجود نیست.\n"
+
         if selected:
-            text += "\n<b>نیروهای انتخابشده:</b>\n"
+            text += "<b>نیروهای انتخاب‌شده:</b>\n"
+            total_power = 0
             for item_id, qty in selected.items():
                 item = get_item(item_id)
                 if item:
-                    text += f"• {safe_html(item.name)}: {qty}\n"
-        
+                    power = getattr(item, 'power', 0) or 0
+                    total_power += power * qty
+                    text += f"  • {safe_html(item.name)} x{qty} (قدرت {power*qty})\n"
+            text += f"\n⚡ <b>قدرت کل: {total_power}</b>\n"
+
+        # کیبورد: دکمه برای هر نیرو
         keyboard = []
-        for inv in force_items:
-            selected_qty = selected.get(inv.item.item_id, 0)
-            remaining = inv.quantity - selected_qty
-            if remaining > 0:
-                keyboard.append([InlineKeyboardButton(
-                    f"➕ {inv.item.name} (موجود: {remaining})",
-                    callback_data=f"add_force_{inv.item.item_id}"
-                )])
-        
+        for subcat_name, items in groups.items():
+            for inv in items:
+                selected_qty = selected.get(inv.item.item_id, 0)
+                remaining = inv.quantity - selected_qty
+                if remaining > 0:
+                    pwr = getattr(inv.item, 'power', 0) or 0
+                    keyboard.append([InlineKeyboardButton(
+                        f"➕ {inv.item.name} ({pwr}) | {remaining}",
+                        callback_data=f"add_force_{inv.item.item_id}"
+                    )])
+
         if selected:
             keyboard.append([InlineKeyboardButton("✅ ادامه (نوشتن متن)", callback_data="scenario_continue_desc")])
         keyboard.append([InlineKeyboardButton("❌ لغو", callback_data="back_main")])
-        
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+
+        await _safe_edit_text(
+            query,
+            text,
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode='HTML'
+        )
         return SCENARIO_SELECT_FORCES
     except Exception as e:
         logger.exception(f"❌ _show_forces_selection error: {e}")
         return MAIN_MENU
-
 
 async def add_force(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """درخواست تعداد نیروی انتخابشده"""
@@ -1492,7 +1812,7 @@ async def add_force(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         context.user_data['adding_force_item_id'] = item_id
         
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             f"➕ <b>افزودن {safe_html(item.name)}</b>\n\n"
             f"چند عدد میخواهید؟ (عدد وارد کنید)",
             reply_markup=InlineKeyboardMarkup([[
@@ -1582,7 +1902,7 @@ async def scenario_continue_desc(update: Update, context: ContextTypes.DEFAULT_T
             await query.answer("❌ حداقل یک نیرو انتخاب کنید", show_alert=True)
             return MAIN_MENU
         
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             f"📝 <b>متن سناریو</b>\n\n"
             f"لطفاً متن سناریو را بنویسید:\n"
             f"(حداکثر ۴۰۰۰ کاراکتر)",
@@ -1667,7 +1987,7 @@ async def scenario_ask_description(update: Update, context: ContextTypes.DEFAULT
         await query.answer("❌ حداقل یک نیرو انتخاب کنید.", show_alert=True)
         return SCENARIO_SELECT_FORCES
 
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "📝 توضیح عملیات رو بنویس:",
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("❌ لغو", callback_data="back_main")
@@ -1729,17 +2049,30 @@ async def enter_scenario_description(update: Update, context: ContextTypes.DEFAU
             return MAIN_MENU
 
         try:
-            forces_text = "، ".join(
-                f"{get_item(k).name}: {v}" for k, v in selected.items() if get_item(k)
-            )
+            # ساخت متن نیروها + محاسبه قدرت
+            forces_parts = []
+            total_power = 0
+            for item_id, qty in selected.items():
+                item = get_item(item_id)
+                if item:
+                    power = getattr(item, 'power', 0) or 0
+                    name_l = (item.name or '')
+                    if 'فرمانده' in name_l or 'آلفا' in name_l or 'لرد' in name_l or 'استاد' in name_l:
+                        power = power * 1.2
+                    line_power = power * qty
+                    total_power += line_power
+                    forces_parts.append(f"{safe_html(item.name)} x{qty} (قدرت {line_power:.0f})")
+            forces_text = "\n".join(forces_parts) if forces_parts else "—"
 
             group_text = (
-                f"⚔️ <b>سناریوی جدید #{scenario.id}</b>\n\n"
-                f"🏰 کشور: {safe_html(tribe.name)}\n"
-                f"👤 نویسنده: {safe_html(user.username or str(user_id))}\n"
+                f"📜 <b>سناریوی جدید - نیازمند بررسی</b>\n\n"
+                f"🏰 قبیله: {safe_html(tribe.name)}\n"
+                f"👤 ارسال‌کننده: {safe_html(update.effective_user.first_name or '')}\n"
                 f"📂 نوع: {safe_html(category_name)}\n"
-                f"👥 نیروها: {safe_html(forces_text)}\n\n"
-                f"📝 متن:\n{safe_html(description)}"
+                f"⚔️ نیروها:\n{forces_text}\n"
+                f"⚡ <b>قدرت کل: {total_power:.0f}</b>\n\n"
+                f"📝 <b>متن سناریو:</b>\n{safe_html(description)}\n\n"
+                f"🆔 شناسه: <code>{scenario.id}</code>"
             )
 
             keyboard = [
@@ -1842,7 +2175,7 @@ async def transfer_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")])
     
     if query:
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     else:
         await update.effective_chat.send_message(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     
@@ -1865,7 +2198,7 @@ async def transfer_select_quantity(update: Update, context: ContextTypes.DEFAULT
         f"(عدد را وارد کنید)"
     )
     
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup([[
         InlineKeyboardButton("◀️ بازگشت", callback_data="back_transfer")
     ]]), parse_mode='HTML')
     
@@ -1953,7 +2286,7 @@ async def confirm_transfer(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"📍 به: {to_tribe.name}"
             )
             
-            await query.edit_message_text(text, reply_markup=get_main_keyboard())
+            await _safe_edit_text(query, text, reply_markup=get_main_keyboard())
             
             # اطلاع رسانی به قبیله مقصد
             await send_tribe_notification(
@@ -2116,13 +2449,7 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         markup = InlineKeyboardMarkup(keyboard)
 
         if query:
-            try:
-                await query.edit_message_text(text, reply_markup=markup, parse_mode='HTML')
-            except Exception as e:
-                if "Message is not modified" in str(e):
-                    pass
-                else:
-                    raise
+            await _safe_edit_text(query, text, reply_markup=markup, parse_mode='HTML')
         elif update.message:
             await update.message.reply_text(text, reply_markup=markup, parse_mode='HTML')
 
@@ -2149,7 +2476,7 @@ async def admin_manage_tribes(update: Update, context: ContextTypes.DEFAULT_TYPE
         )])
     keyboard.append([InlineKeyboardButton("➕ ساخت قبیله جدید", callback_data="admin_create_tribe")])
     keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -2195,7 +2522,7 @@ async def _show_tribe_details(query, tribe_id: str):
         InlineKeyboardButton("◀️ بازگشت", callback_data="admin_tribes")
     ])
     
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         text,
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode='HTML'
@@ -2283,7 +2610,7 @@ async def admin_gen_invite(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_tribe_full_{tribe_id}")],
         ]
         
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             f"🔑 <b>تولید کد دعوت</b>\n\n"
             f"🏰 قبیله: {safe_html(tribe.name)}\n\n"
             f"کد چند ساعت معتبر باشد؟",
@@ -2316,7 +2643,7 @@ async def admin_invite_expiry(update: Update, context: ContextTypes.DEFAULT_TYPE
             tribe = get_tribe(tribe_id)
             expiry_text = f"{hours} ساعت" if hours > 0 else "بدون انقضا"
             
-            await query.edit_message_text(
+            await _safe_edit_text(query, 
                 f"✅ <b>کد دعوت تولید شد</b>\n\n"
                 f"🏰 قبیله: {safe_html(tribe.name)}\n"
                 f"🔑 کد: <code>{safe_html(code)}</code>\n"
@@ -2364,7 +2691,7 @@ async def admin_list_invites(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 )])
             keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_tribe_full_{tribe_id}")])
         
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ admin_list_invites error: {e}")
@@ -2398,7 +2725,7 @@ async def admin_rename_tribe(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await query.answer()
     tribe_id = query.data.replace("admin_rename_tribe_", "")
     context.user_data['admin_tribe_id'] = tribe_id
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "✏️ نام جدید قبیله را وارد کنید:",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_tribe_full_{tribe_id}")]])
     )
@@ -2436,7 +2763,7 @@ async def admin_set_budget(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     tribe_id = query.data.replace("admin_set_budget_", "")
     context.user_data['admin_tribe_id'] = tribe_id
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "💰 مبلغ بودجه را وارد کنید (+برای اضافه، -برای کم کردن، یا عدد برای set):",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_tribe_full_{tribe_id}")]])
     )
@@ -2485,7 +2812,7 @@ async def admin_create_tribe(update: Update, context: ContextTypes.DEFAULT_TYPE)
         [InlineKeyboardButton("👤 انسان", callback_data="admin_create_tribe_team_انسان")],
         [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_tribes")]
     ]
-    await query.edit_message_text("تیم قبیله جدید را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(keyboard))
+    await _safe_edit_text(query, "تیم قبیله جدید را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(keyboard))
     return MAIN_MENU
 
 
@@ -2497,7 +2824,7 @@ async def admin_create_tribe_team(update: Update, context: ContextTypes.DEFAULT_
     await query.answer()
     team = query.data.replace("admin_create_tribe_team_", "")
     context.user_data.setdefault('admin_new_tribe', {})['team'] = team
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         f"تیم: {team}\nنام قبیله جدید را وارد کنید:",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="admin_tribes")]])
     )
@@ -2536,19 +2863,19 @@ async def admin_create_tribe_private(update: Update, context: ContextTypes.DEFAU
     team = data.get('team')
     name = data.get('name')
     if not team or not name:
-        await query.edit_message_text("❌ اطلاعات ناقص است.", reply_markup=get_main_keyboard())
+        await _safe_edit_text(query, "❌ اطلاعات ناقص است.", reply_markup=get_main_keyboard())
         return await _back_to_admin(update, context)
     slug = ''.join(c.lower() if c.isalnum() else '_' for c in name).strip('_')[:30] or 'tribe'
     tribe_id = f"{slug}_{int(datetime.now().timestamp())}"
     tribe = create_tribe(tribe_id, name, team, is_private=is_private)
     context.user_data.pop('admin_new_tribe', None)
     if tribe:
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             f"✅ قبیله {name} ساخته شد.\nشناسه: {tribe_id}",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت به قبایل", callback_data="admin_tribes")]])
         )
     else:
-        await query.edit_message_text("❌ خطا در ساخت قبیله.", reply_markup=get_main_keyboard())
+        await _safe_edit_text(query, "❌ خطا در ساخت قبیله.", reply_markup=get_main_keyboard())
     return await _back_to_admin(update, context)
 
 
@@ -2571,7 +2898,7 @@ async def admin_delete_tribe_confirm(update: Update, context: ContextTypes.DEFAU
         [InlineKeyboardButton("✅ بله، حذف شود", callback_data=f"admin_delete_tribe_execute_{tribe_id}")],
         [InlineKeyboardButton("❌ لغو", callback_data=f"admin_tribe_full_{tribe_id}")]
     ]
-    await query.edit_message_text(f"🗑️ حذف قبیله {tribe.name}؟", reply_markup=InlineKeyboardMarkup(keyboard))
+    await _safe_edit_text(query, f"🗑️ حذف قبیله {tribe.name}؟", reply_markup=InlineKeyboardMarkup(keyboard))
     return MAIN_MENU
 
 
@@ -2587,7 +2914,7 @@ async def admin_delete_tribe_execute(update: Update, context: ContextTypes.DEFAU
         await query.answer("❌ قبیله عضو دارد.", show_alert=True)
         return await _back_to_admin(update, context)
     ok = delete_tribe(tribe_id)
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "✅ قبیله حذف شد." if ok else "❌ خطا در حذف قبیله.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت به قبایل", callback_data="admin_tribes")]])
     )
@@ -2610,7 +2937,7 @@ async def admin_manage_shop(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyboard.append([InlineKeyboardButton(f"📦 {it.name} ({it.team})", callback_data=f"admin_item_{it.item_id}")])
     keyboard.append([InlineKeyboardButton("➕ افزودن آیتم", callback_data="admin_add_item")])
     keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -2639,7 +2966,7 @@ async def admin_item_details(update: Update, context: ContextTypes.DEFAULT_TYPE)
         [InlineKeyboardButton("🗑️ حذف", callback_data=f"admin_delete_item_confirm_{item.item_id}")],
         [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_shop")]
     ]
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -2656,7 +2983,7 @@ async def admin_add_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("👤 انسان", callback_data="admin_add_item_team_انسان")],
         [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_shop")]
     ]
-    await query.edit_message_text("تیم آیتم را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(keyboard))
+    await _safe_edit_text(query, "تیم آیتم را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(keyboard))
     return MAIN_MENU
 
 
@@ -2668,7 +2995,7 @@ async def admin_add_item_team(update: Update, context: ContextTypes.DEFAULT_TYPE
     await query.answer()
     team = query.data.replace("admin_add_item_team_", "")
     context.user_data.setdefault('admin_new_item', {})['team'] = team
-    await query.edit_message_text("item_id را وارد کنید (انگلیسی، یکتا):",
+    await _safe_edit_text(query, "item_id را وارد کنید (انگلیسی، یکتا):",
                                   reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="admin_shop")]]))
     return ADMIN_ENTERING_ITEM_ID
 
@@ -2750,7 +3077,7 @@ async def admin_change_price(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await query.answer()
     item_id = query.data.replace("admin_change_price_", "")
     context.user_data['admin_item_id'] = item_id
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "💰 قیمت جدید را وارد کنید:",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_item_{item_id}")]])
     )
@@ -2792,7 +3119,7 @@ async def admin_delete_item_confirm(update: Update, context: ContextTypes.DEFAUL
         [InlineKeyboardButton("✅ بله، حذف شود", callback_data=f"admin_delete_item_execute_{item_id}")],
         [InlineKeyboardButton("❌ لغو", callback_data=f"admin_item_{item_id}")]
     ]
-    await query.edit_message_text("🗑️ حذف این آیتم؟", reply_markup=InlineKeyboardMarkup(keyboard))
+    await _safe_edit_text(query, "🗑️ حذف این آیتم؟", reply_markup=InlineKeyboardMarkup(keyboard))
     return MAIN_MENU
 
 
@@ -2807,7 +3134,7 @@ async def admin_delete_item_execute(update: Update, context: ContextTypes.DEFAUL
         await query.answer("❌ آیتم در انبار استفاده شده است.", show_alert=True)
         return await _back_to_admin(update, context)
     ok = delete_shop_item(item_id)
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "✅ آیتم حذف شد." if ok else "❌ خطا در حذف آیتم.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت به بازارچه", callback_data="admin_shop")]])
     )
@@ -2837,7 +3164,7 @@ async def admin_manage_income(update: Update, context: ContextTypes.DEFAULT_TYPE
             [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")]
         ]
         
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ admin_manage_income error: {e}")
@@ -2886,7 +3213,7 @@ async def admin_send_income_all(update: Update, context: ContextTypes.DEFAULT_TY
             else:
                 failed_count += 1
         
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             f"✅ <b>ارسال درآمد انجام شد</b>\n\n"
             f"🏰 قبایل موفق: {success_count}\n"
             f"❌ قبایل بدون معدن: {failed_count}\n"
@@ -2929,7 +3256,7 @@ async def admin_income_details(update: Update, context: ContextTypes.DEFAULT_TYP
         [InlineKeyboardButton("🗑️ حذف", callback_data=f"admin_delete_income_confirm_{source.id}")],
         [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_income")]
     ]
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -2945,7 +3272,7 @@ async def admin_upgrade_income(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer("❌ منبع یافت نشد!", show_alert=True)
         return await _back_to_admin(update, context)
     ok = upgrade_income_source(source.tribe.tribe_id, source_id)
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "✅ منبع ارتقا یافت." if ok else "❌ خطا در ارتقا.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_income_detail_{source_id}")]])
     )
@@ -2963,7 +3290,7 @@ async def admin_delete_income_confirm(update: Update, context: ContextTypes.DEFA
         [InlineKeyboardButton("✅ بله، حذف شود", callback_data=f"admin_delete_income_execute_{source_id}")],
         [InlineKeyboardButton("❌ لغو", callback_data=f"admin_income_detail_{source_id}")]
     ]
-    await query.edit_message_text("🗑️ حذف این منبع درآمد؟", reply_markup=InlineKeyboardMarkup(keyboard))
+    await _safe_edit_text(query, "🗑️ حذف این منبع درآمد؟", reply_markup=InlineKeyboardMarkup(keyboard))
     return MAIN_MENU
 
 
@@ -2975,7 +3302,7 @@ async def admin_delete_income_execute(update: Update, context: ContextTypes.DEFA
     await query.answer()
     source_id = int(query.data.replace("admin_delete_income_execute_", ""))
     ok = delete_income_source(source_id)
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "✅ منبع حذف شد." if ok else "❌ خطا در حذف.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت به معادن", callback_data="admin_income")]])
     )
@@ -3004,7 +3331,7 @@ async def admin_manage_admins(update: Update, context: ContextTypes.DEFAULT_TYPE
             keyboard.append([InlineKeyboardButton(f"👤 {u.username} ({u.user_id})", callback_data=f"admin_remove_admin_confirm_{u.user_id}")])
     keyboard.append([InlineKeyboardButton("➕ افزودن ادمین", callback_data="admin_add_admin")])
     keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -3014,7 +3341,7 @@ async def admin_add_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return MAIN_MENU
     query = update.callback_query
     await query.answer()
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "آیدی عددی کاربر را برای ادمین کردن وارد کنید:",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="admin_admins")]])
     )
@@ -3058,7 +3385,7 @@ async def admin_remove_admin_confirm(update: Update, context: ContextTypes.DEFAU
         [InlineKeyboardButton("✅ بله، حذف شود", callback_data=f"admin_remove_admin_execute_{uid}")],
         [InlineKeyboardButton("❌ لغو", callback_data="admin_admins")]
     ]
-    await query.edit_message_text(f"حذف ادمین {uid}؟", reply_markup=InlineKeyboardMarkup(keyboard))
+    await _safe_edit_text(query, f"حذف ادمین {uid}؟", reply_markup=InlineKeyboardMarkup(keyboard))
     return MAIN_MENU
 
 
@@ -3073,7 +3400,7 @@ async def admin_remove_admin_execute(update: Update, context: ContextTypes.DEFAU
         await query.answer("این ادمین از env است و قابل حذف نیست.", show_alert=True)
         return await _back_to_admin(update, context)
     ok = remove_admin(uid)
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "✅ ادمین حذف شد." if ok else "❌ خطا در حذف ادمین.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="admin_admins")]])
     )
@@ -3094,7 +3421,7 @@ async def admin_manage_inventory(update: Update, context: ContextTypes.DEFAULT_T
     for t in tribes[:20]:
         keyboard.append([InlineKeyboardButton(f"📦 {t.name}", callback_data=f"admin_inventory_view_{t.tribe_id}")])
     keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -3121,7 +3448,7 @@ async def admin_inventory_view(update: Update, context: ContextTypes.DEFAULT_TYP
         [InlineKeyboardButton("🗑️ پاک کردن انبار", callback_data=f"admin_clear_inventory_confirm_{tribe.tribe_id}")],
         [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_inventory")]
     ]
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -3140,7 +3467,7 @@ async def admin_clear_inventory_confirm(update: Update, context: ContextTypes.DE
         [InlineKeyboardButton("✅ بله، پاک شود", callback_data=f"admin_clear_inventory_execute_{tribe_id}")],
         [InlineKeyboardButton("❌ لغو", callback_data=f"admin_inventory_view_{tribe_id}")]
     ]
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         f"🗑️ <b>پاک کردن انبار</b>\n\nآیا از پاک کردن انبار {tribe.name} مطمئن هستید؟",
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode='HTML'
@@ -3164,7 +3491,7 @@ async def admin_clear_inventory_execute(update: Update, context: ContextTypes.DE
         admin_id = query.from_user.id
         logger.info(f"🗑️ ادمین {admin_id} انبار {tribe.name} ({tribe_id}) را پاک کرد")
         await send_tribe_notification(context, tribe_id, f"⚠️ انبار قبیله {tribe.name} توسط ادمین پاک شد.")
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             "✅ انبار قبیله پاک شد.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="admin_inventory")]])
         )
@@ -3198,7 +3525,7 @@ async def admin_manage_categories(update: Update, context: ContextTypes.DEFAULT_
         
         keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
         
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ admin_manage_categories error: {e}")
@@ -3234,7 +3561,7 @@ async def _show_category_details(query, context, category_id: str):
         
         keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_categories")])
         
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ _show_category_details error: {e}")
@@ -3295,7 +3622,7 @@ async def admin_set_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
     category_id = query.data.replace("admin_set_group_", "")
     context.user_data['set_group_category'] = category_id
     
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         f"👥 <b>اتصال به گروه</b>\n\n"
         f"آیدی گروه را وارد کنید:\n"
         f"(مثال: <code>-1001234567890</code>)\n\n"
@@ -3400,7 +3727,7 @@ async def admin_add_category(update: Update, context: ContextTypes.DEFAULT_TYPE)
     query = update.callback_query
     await query.answer()
     context.user_data['admin_new_category'] = {}
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "category_id را وارد کنید (انگلیسی/یکتا):",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="admin_categories")]])
     )
@@ -3456,7 +3783,7 @@ async def admin_edit_category_name(update: Update, context: ContextTypes.DEFAULT
     await query.answer()
     category_id = query.data.replace("admin_edit_cat_name_", "")
     context.user_data['admin_category_id'] = category_id
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "نام جدید دسته‌بندی را وارد کنید:",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_cat_{category_id}")]])
     )
@@ -3488,7 +3815,7 @@ async def admin_edit_category_link(update: Update, context: ContextTypes.DEFAULT
     await query.answer()
     category_id = query.data.replace("admin_edit_cat_link_", "")
     context.user_data['admin_category_id'] = category_id
-    await query.edit_message_text(
+    await _safe_edit_text(query, 
         "لینک جدید را وارد کنید (برای حذف لینک /skip):",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_cat_{category_id}")]])
     )
@@ -3528,7 +3855,7 @@ async def admin_delete_category_confirm(update: Update, context: ContextTypes.DE
         [InlineKeyboardButton("✅ بله، حذف شود", callback_data=f"admin_delete_cat_execute_{category_id}")],
         [InlineKeyboardButton("❌ لغو", callback_data=f"admin_cat_{category_id}")]
     ]
-    await query.edit_message_text(f"🗑️ حذف دسته‌بندی {cat.name}؟", reply_markup=InlineKeyboardMarkup(keyboard))
+    await _safe_edit_text(query, f"🗑️ حذف دسته‌بندی {cat.name}؟", reply_markup=InlineKeyboardMarkup(keyboard))
     return MAIN_MENU
 
 
@@ -3541,7 +3868,7 @@ async def admin_delete_category_execute(update: Update, context: ContextTypes.DE
     category_id = query.data.replace("admin_delete_cat_execute_", "")
     ok, msg = safe_delete_scenario_category(category_id)
     if ok:
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             "✅ دسته‌بندی حذف شد.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="admin_categories")]])
         )
@@ -3578,7 +3905,7 @@ async def admin_change_tribe(update: Update, context: ContextTypes.DEFAULT_TYPE)
         else:
             keyboard.append([InlineKeyboardButton(label, callback_data=f"admin_change_tribe_to_{t.tribe_id}")])
     keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_player_{player_id}")])
-    await query.edit_message_text("قبیله مقصد را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(keyboard))
+    await _safe_edit_text(query, "قبیله مقصد را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(keyboard))
     return MAIN_MENU
 
 
@@ -3601,7 +3928,7 @@ async def process_change_tribe(update: Update, context: ContextTypes.DEFAULT_TYP
     if ok:
         tribe = get_tribe(new_tribe_id)
         await send_notification(context, player_id, f"🔁 شما به قبیله {tribe.name if tribe else new_tribe_id} منتقل شدید.")
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             "✅ انتقال پلیر انجام شد.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت به پلیر", callback_data=f"admin_player_{player_id}")]])
         )
@@ -3626,7 +3953,7 @@ async def admin_manage_players(update: Update, context: ContextTypes.DEFAULT_TYP
         users = get_all_users()
         
         if not users:
-            await query.edit_message_text(
+            await _safe_edit_text(query, 
                 "👥 <b>مدیریت پلیرها</b>\n\nهیچ پلیری وجود ندارد.",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")
@@ -3660,7 +3987,7 @@ async def admin_manage_players(update: Update, context: ContextTypes.DEFAULT_TYP
         
         keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
         
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             text,
             reply_markup=InlineKeyboardMarkup(keyboard),
             parse_mode='HTML'
@@ -3706,7 +4033,7 @@ async def admin_player_options(update: Update, context: ContextTypes.DEFAULT_TYP
         ]
     ]
     
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -3725,7 +4052,7 @@ async def admin_change_money(update: Update, context: ContextTypes.DEFAULT_TYPE)
     text += "عدد را وارد کنید (+ برای اضافه کردن، - برای کم کردن):\n"
     text += "مثال: +1000 یا -500"
     
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup([[
         InlineKeyboardButton("◀️ بازگشت", callback_data="admin_players")
     ]]), parse_mode='HTML')
     
@@ -3813,7 +4140,7 @@ async def admin_delete_player(update: Update, context: ContextTypes.DEFAULT_TYPE
         ]
     ]
     
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -3834,7 +4161,7 @@ async def confirm_delete_player(update: Update, context: ContextTypes.DEFAULT_TY
                 await context.bot.send_message(player_id, "⚠️ حساب شما توسط ادمین حذف شد.")
             except TelegramError:
                 pass
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             "✅ پلیر حذف شد!",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("◀️ بازگشت به لیست", callback_data="admin_players")
@@ -3875,7 +4202,7 @@ async def admin_manage_scenarios(update: Update, context: ContextTypes.DEFAULT_T
         [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")]
     ])
 
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -3904,7 +4231,7 @@ async def admin_all_scenarios(update: Update, context: ContextTypes.DEFAULT_TYPE
             )])
 
     keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_scenarios")])
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -3973,7 +4300,7 @@ async def admin_scenario_details(update: Update, context: ContextTypes.DEFAULT_T
             InlineKeyboardButton("◀️ بازگشت", callback_data="admin_scenarios"),
         ])
 
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ admin_scenario_details error: {e}")
@@ -4000,7 +4327,7 @@ async def approve_scenario(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"📍 جبهه: {scenario.category.name if scenario.category else '?'}"
             )
 
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             "✅ سناریو تأیید شد!",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("◀️ بازگشت به لیست", callback_data="admin_scenarios")
@@ -4128,7 +4455,7 @@ async def reject_scenario(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     context.user_data['reject_scenario_id'] = scenario_id
     
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup([[
         InlineKeyboardButton("◀️ بازگشت", callback_data="admin_scenarios")
     ]]), parse_mode='HTML')
     
@@ -4192,7 +4519,7 @@ async def record_outcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_scenarios")]
     ]
     
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -4221,7 +4548,7 @@ async def set_outcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📊 <b>نتیجه سناریو: {outcome_text}</b>"
         )
         
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             f"✅ نتیجه ثبت شد: {outcome_text}",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("◀️ بازگشت", callback_data="admin_scenarios")
@@ -4253,7 +4580,7 @@ async def delete_scenario_confirm(update: Update, context: ContextTypes.DEFAULT_
             InlineKeyboardButton("❌ لغو", callback_data=f"admin_scenario_{scenario_id}")
         ]
     ]
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     return MAIN_MENU
 
 
@@ -4271,7 +4598,7 @@ async def delete_scenario_execute(update: Update, context: ContextTypes.DEFAULT_
     if success:
         if creator_user_id:
             await send_notification(context, creator_user_id, f"🗑️ سناریوی شما ({op_type}) توسط ادمین حذف شد.")
-        await query.edit_message_text(
+        await _safe_edit_text(query, 
             "✅ سناریو حذف شد.",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("◀️ بازگشت به لیست", callback_data="admin_scenarios")
@@ -4296,7 +4623,7 @@ async def broadcast_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = "💬 <b>ارسال پیام سراسری</b>\n\n"
     text += "پیام خود را بنویسید:"
     
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup([[
         InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")
     ]]), parse_mode='HTML')
     
@@ -4343,16 +4670,15 @@ async def enter_broadcast_message(update: Update, context: ContextTypes.DEFAULT_
         return await _back_to_admin(update, context)
 
 async def log_all_updates(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """لاگ همه آپدیت‌ها — قبل از هر handler دیگه"""
     if update.callback_query:
         logger.info(f"🔔 CALLBACK: {update.callback_query.data} | user={update.callback_query.from_user.id}")
     elif update.message:
-        logger.info(
-            f"💬 MESSAGE: {update.message.text} | user={update.message.from_user.id} | "
-            f"chat_id={update.message.chat_id} | chat_type={update.message.chat.type}"
-        )
-    elif update.inline_query:
-        logger.info(f"🔍 INLINE: {update.inline_query.query}")
+        if update.message.photo:
+            file_id = update.message.photo[-1].file_id
+            logger.info(f"📷 PHOTO: file_id={file_id} | user={update.message.from_user.id}")
+        else:
+            text = update.message.text or "[no text]"
+            logger.info(f"💬 MESSAGE: {text} | user={update.message.from_user.id} | chat_id={update.message.chat_id} | chat_type={update.message.chat.type}")
 
 
 async def error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4420,6 +4746,8 @@ def main():
                 CallbackQueryHandler(scenario_locked, pattern="^scenario_locked_"),
                 CallbackQueryHandler(transfer_menu, pattern="^transfer$"),
                 CallbackQueryHandler(show_profile, pattern="^profile$"),
+                CallbackQueryHandler(tutorial, pattern="^tutorial$"),
+                CallbackQueryHandler(tutorial_topic, pattern="^tut_"),
                 CallbackQueryHandler(admin_panel, pattern="^admin_panel$"),
 
                 # سناریو
@@ -4429,6 +4757,9 @@ def main():
                 CallbackQueryHandler(add_force, pattern="^add_force_"),
 
                 # بازارچه (pattern خاصتر قبل از عمومیتر)
+                CallbackQueryHandler(show_shop_category, pattern="^shop_cat_page_"),
+                CallbackQueryHandler(show_shop_category, pattern="^shop_cat_"),
+                CallbackQueryHandler(shop_noop, pattern="^shop_noop$"),
                 CallbackQueryHandler(shop_item_selected, pattern="^shop_item_"),
                 # confirm_buy_income خاصتر است و باید قبل confirm_buy بیاید
                 CallbackQueryHandler(confirm_buy_income, pattern="^confirm_buy_income_"),

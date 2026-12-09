@@ -1,0 +1,24 @@
+def add_initial_items(session: Session):
+    """افزودن آیتم‌های اولیه به بازارچه"""
+    for team, items in SHOP_ITEMS.items():
+        for item_data in items:
+            existing = session.query(Item).filter(Item.item_id == item_data["item_id"]).first()
+            if existing:
+                # بروزرسانی فیلدهای جدید در صورت وجود
+                existing.name = item_data.get("name", existing.name)
+                existing.category = item_data.get("category", existing.category)
+                existing.subcategory = item_data.get("subcategory")
+                existing.power = item_data.get("power", 0) or 0
+                existing.price = item_data.get("price", existing.price)
+                existing.description = item_data.get("description", existing.description or "")
+                continue
+
+            item = Item(
+                item_id=item_data["item_id"],
+                name=item_data["name"],
+                team=team,
+                category=item_data["category"],
+                subcategory=item_data.get("subcategory"),
+                power=item_data.get("power", 0) or 0,
+                price=item_data["price"],
+                description=item_data.get("descrip
