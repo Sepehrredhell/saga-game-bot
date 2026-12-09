@@ -2458,26 +2458,146 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.exception(f"❌ admin_panel error: {e}")
         return MAIN_MENU
 
+
+
+
+def _build_team_select_keyboard(callback_prefix: str, back_callback: str = "admin_panel"):
+    keyboard = [
+        [InlineKeyboardButton("🐺 گرگینه", callback_data=f"{callback_prefix}_team_گرگینه")],
+        [InlineKeyboardButton("🧛 خون‌آشام", callback_data=f"{callback_prefix}_team_خون‌آشام")],
+        [InlineKeyboardButton("👤 انسان", callback_data=f"{callback_prefix}_team_انسان")],
+        [InlineKeyboardButton("◀️ بازگشت به پنل", callback_data=back_callback)]
+    ]
+    return InlineKeyboardMarkup(keyboard)
+
+
+def _parse_team_page(data: str):
+    # expects ..._team_{team} or ..._team_{team}_page_{n}
+    team = None
+    page = 0
+    if "_team_" in (data or ""):
+        after = data.split("_team_", 1)[1]
+        if "_page_" in after:
+            team_part, page_part = after.rsplit("_page_", 1)
+            team = team_part
+            try:
+                page = int(page_part)
+            except ValueError:
+                page = 0
+        else:
+            team = after
+    return team, page
+
+def _admin_parse_page(data: str, prefix: str) -> int:
+    if data and data.startswith(prefix):
+        raw = data.replace(prefix, "", 1)
+        try:
+            return int(raw)
+        except ValueError:
+            return 0
+    return 0
+
+
+def _admin_paginate(items, page: int, per_page: int = 10):
+    total = len(items)
+    total_pages = (total + per_page - 1) // per_page
+    if total_pages <= 0:
+        total_pages = 1
+        page = 0
+    if page < 0:
+        page = 0
+    if page >= total_pages:
+        page = total_pages - 1
+    start = page * per_page
+    end = start + per_page
+    return items[start:end], page, total_pages, total, start
+
+
+def _admin_build_keyboard(buttons, page: int, total_pages: int, page_prefix: str, back_callback: str, back_text: str = "◀️ بازگشت"):
+    keyboard = []
+    row = []
+    for btn in buttons:
+        row.append(btn)
+        if len(row) == 2:
+            keyboard.append(row)
+            row = []
+    if row:
+        keyboard.append(row)
+
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"{page_prefix}{page-1}"))
+        nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"{page_prefix}{page+1}"))
+        keyboard.append(nav)
+
+    keyboard.append([InlineKeyboardButton(back_text, callback_data=back_callback)])
+    return InlineKeyboardMarkup(keyboard)
+
 async def admin_manage_tribes(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ok_admin, _q = await _require_admin(update)
     if not ok_admin:
         return MAIN_MENU
-    """مدیریت قبایل"""
     query = update.callback_query
-    await query.answer()
-    tribes = get_all_tribes()
-    text = "🏰 <b>مدیریت قبایل</b>\n\n"
-    keyboard = []
-    for t in tribes:
-        members = get_tribe_members(t.tribe_id)
-        text += f"• {safe_html(t.name)} ({safe_html(t.team)}) | اعضا: {len(members)} | بودجه: {t.budget:,.0f}\n"
-        keyboard.append([InlineKeyboardButton(
-            f"🏰 {t.name} ({t.team})", callback_data=f"admin_tribe_full_{t.tribe_id}"
-        )])
-    keyboard.append([InlineKeyboardButton("➕ ساخت قبیله جدید", callback_data="admin_create_tribe")])
-    keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    return MAIN_MENU
+    if query:
+        await query.answer()
+    try:
+        data = query.data if query else ""
+
+        if "_team_" not in data:
+            text = "🏰 <b>مدیریت قبایل</b>\n\n<blockquote>لطفاً ابتدا یک تیم را انتخاب کنید:</blockquote>"
+            await _safe_edit_text(query, text, reply_markup=_build_team_select_keyboard("admin_tribes"), parse_mode='HTML')
+            return MAIN_MENU
+
+        team, page = _parse_team_page(data)
+        tribes = get_all_tribes() or []
+        tribes = [t for t in tribes if getattr(t, 'team', None) == team]
+        page_items, page, total_pages, total, start_idx = _admin_paginate(tribes, page, 10)
+
+        text = f"🏰 <b>قبایل - تیم {safe_html(team)}</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد کل: {total}\n\n"
+        if not page_items:
+            text += "<blockquote>قبیله‌ای برای این تیم یافت نشد.</blockquote>\n"
+
+        buttons = []
+        for idx, t in enumerate(page_items, start=start_idx + 1):
+            members = get_tribe_members(t.tribe_id)
+            lock_icon = "🔒" if getattr(t, 'is_locked', False) else "🔓"
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(t.name)}</b>\n"
+            text += f"🆔 <code>{safe_html(t.tribe_id)}</code>\n"
+            text += f"👥 {len(members)} | 💰 {t.budget:,.0f} | {lock_icon}\n"
+            text += "</blockquote>\n"
+            buttons.append(InlineKeyboardButton(f"{idx}. {t.name[:14]}", callback_data=f"admin_tribe_full_{t.tribe_id}"))
+
+        keyboard = []
+        row = []
+        for btn in buttons:
+            row.append(btn)
+            if len(row) == 2:
+                keyboard.append(row); row = []
+        if row:
+            keyboard.append(row)
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_tribes_team_{team}_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_tribes_team_{team}_page_{page+1}"))
+            keyboard.append(nav)
+        keyboard.append([InlineKeyboardButton("➕ ایجاد قبیله جدید", callback_data="admin_create_tribe")])
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت به انتخاب تیم", callback_data="admin_tribes")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ admin_manage_tribes error: {e}")
+        return MAIN_MENU
 
 
 async def _show_tribe_details(query, tribe_id: str):
@@ -2928,17 +3048,65 @@ async def admin_manage_shop(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ok_admin:
         return MAIN_MENU
     query = update.callback_query
-    await query.answer()
-    items = get_all_shop_items()
-    text = "🛒 <b>مدیریت بازارچه</b>\n\n"
-    keyboard = []
-    for it in items[:30]:
-        text += f"• {it.name} ({it.team}) - {it.price:,.0f}\n"
-        keyboard.append([InlineKeyboardButton(f"📦 {it.name} ({it.team})", callback_data=f"admin_item_{it.item_id}")])
-    keyboard.append([InlineKeyboardButton("➕ افزودن آیتم", callback_data="admin_add_item")])
-    keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    return MAIN_MENU
+    if query:
+        await query.answer()
+    try:
+        data = query.data if query else ""
+
+        if "_team_" not in data:
+            text = "🛒 <b>مدیریت بازارچه</b>\n\n<blockquote>لطفاً ابتدا یک تیم را انتخاب کنید:</blockquote>"
+            await _safe_edit_text(query, text, reply_markup=_build_team_select_keyboard("admin_shop"), parse_mode='HTML')
+            return MAIN_MENU
+
+        team, page = _parse_team_page(data)
+        all_items = get_all_shop_items() or []
+        items = [i for i in all_items if getattr(i, 'team', None) == team]
+        page_items, page, total_pages, total, start_idx = _admin_paginate(items, page, 10)
+
+        text = f"🛒 <b>بازارچه - تیم {safe_html(team)}</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد آیتم‌ها: {total}\n\n"
+        if not page_items:
+            text += "<blockquote>آیتمی برای این تیم یافت نشد.</blockquote>\n"
+
+        buttons = []
+        for idx, item in enumerate(page_items, start=start_idx + 1):
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(item.name)}</b> — {item.price:,.0f} سکه\n"
+            text += f"📦 {safe_html(getattr(item,'category','-'))}"
+            sub = getattr(item, 'subcategory', None)
+            if sub:
+                text += f" | {safe_html(sub)}"
+            if getattr(item, 'category', None) == "نیرو":
+                text += f"\n⚡ قدرت: {getattr(item,'power',0) or 0}"
+            text += "\n</blockquote>\n"
+            buttons.append(InlineKeyboardButton(f"{idx}", callback_data=f"admin_item_{item.item_id}"))
+
+        keyboard = []
+        row = []
+        for btn in buttons:
+            row.append(btn)
+            if len(row) == 2:
+                keyboard.append(row); row = []
+        if row:
+            keyboard.append(row)
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_shop_team_{team}_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_shop_team_{team}_page_{page+1}"))
+            keyboard.append(nav)
+        keyboard.append([InlineKeyboardButton("➕ افزودن آیتم", callback_data="admin_add_item")])
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت به انتخاب تیم", callback_data="admin_shop")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ admin_manage_shop error: {e}")
+        return MAIN_MENU
 
 
 async def admin_item_details(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3147,28 +3315,55 @@ async def admin_manage_income(update: Update, context: ContextTypes.DEFAULT_TYPE
     ok_admin, _q = await _require_admin(update)
     if not ok_admin:
         return MAIN_MENU
-    """مدیریت معادن و ارسال درآمد"""
     query = update.callback_query
-    await query.answer()
-    
+    if query:
+        await query.answer()
     try:
         from database import get_all_income_sources
-        all_sources = get_all_income_sources()
-        
-        text = f"💰 <b>مدیریت معادن</b>\n\n"
-        text += f"تعداد منابع درآمد: {len(all_sources)}\n\n"
-        text += "برای ارسال درآمد روزانه به همه قبایل، دکمه زیر را بزنید:"
-        
-        keyboard = [
-            [InlineKeyboardButton("💸 ارسال درآمد روزانه به همه", callback_data="admin_send_income_all")],
-            [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")]
-        ]
-        
+        data = query.data if query else ""
+
+        if "_team_" not in data:
+            text = "💎 <b>مدیریت معادن / منابع درآمد</b>\n\n<blockquote>لطفاً ابتدا یک تیم را انتخاب کنید:</blockquote>"
+            await _safe_edit_text(query, text, reply_markup=_build_team_select_keyboard("admin_income"), parse_mode='HTML')
+            return MAIN_MENU
+
+        team, page = _parse_team_page(data)
+        all_sources = get_all_income_sources() or []
+        sources = [s for s in all_sources if getattr(s, 'tribe', None) and getattr(s.tribe, 'team', None) == team]
+        page_items, page, total_pages, total, start_idx = _admin_paginate(sources, page, 10)
+
+        text = f"💎 <b>معادن - تیم {safe_html(team)}</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد کل: {total}\n\n"
+        if not page_items:
+            text += "<blockquote>معدنی برای این تیم یافت نشد.</blockquote>\n"
+
+        for idx, src in enumerate(page_items, start=start_idx + 1):
+            tribe_name = src.tribe.name if getattr(src, 'tribe', None) else str(getattr(src, 'tribe_id', '-'))
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(getattr(src,'source_name','-'))}</b>\n"
+            text += f"🏰 {safe_html(tribe_name)} | 💰 {getattr(src,'base_income',0):,.0f}/روز\n"
+            text += "</blockquote>\n"
+
+        keyboard = []
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_income_team_{team}_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_income_team_{team}_page_{page+1}"))
+            keyboard.append(nav)
+        keyboard.append([InlineKeyboardButton("📤 ارسال درآمد روزانه به همه", callback_data="admin_send_income_all")])
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت به انتخاب تیم", callback_data="admin_income")])
+
         await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ admin_manage_income error: {e}")
-        await query.answer("❌ خطا", show_alert=True)
+        if query:
+            await query.answer("❌ خطا", show_alert=True)
         return MAIN_MENU
 
 
@@ -3316,23 +3511,61 @@ async def admin_manage_admins(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not ok_admin:
         return MAIN_MENU
     query = update.callback_query
-    await query.answer()
-    users = get_all_users()
-    env_admins = set(ADMIN_IDS)
-    text = "👑 <b>مدیریت ادمین‌ها</b>\n\n"
-    text += "<b>ادمین‌های env (غیرقابل حذف):</b>\n"
-    for aid in env_admins:
-        text += f"• {aid}\n"
-    text += "\n<b>ادمین‌های DB:</b>\n"
-    keyboard = []
-    for u in users:
-        if u.is_admin and u.user_id not in env_admins:
-            text += f"• {u.username} ({u.user_id})\n"
-            keyboard.append([InlineKeyboardButton(f"👤 {u.username} ({u.user_id})", callback_data=f"admin_remove_admin_confirm_{u.user_id}")])
-    keyboard.append([InlineKeyboardButton("➕ افزودن ادمین", callback_data="admin_add_admin")])
-    keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    return MAIN_MENU
+    if query:
+        await query.answer()
+    try:
+        data = query.data if query else ""
+        page = _admin_parse_page(data, "admin_admins_page_")
+        users = get_all_users() or []
+        env_admins = set(ADMIN_IDS)
+        db_admins = [u for u in users if getattr(u, 'is_admin', False) and u.user_id not in env_admins]
+        # show env admins in text (small), paginate DB admins
+        page_items, page, total_pages, total, start_idx = _admin_paginate(db_admins, page, 10)
+
+        text = "👑 <b>مدیریت ادمین‌ها</b>\n"
+        text += f"📊 ادمین‌های DB: {total}\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += "\n<b>ادمین‌های env (غیرقابل حذف):</b>\n"
+        if env_admins:
+            for aid in sorted(env_admins):
+                text += f"<blockquote>🆔 <code>{aid}</code></blockquote>\n"
+        else:
+            text += "<blockquote>—</blockquote>\n"
+        text += "\n<b>ادمین‌های DB:</b>\n"
+        if not page_items:
+            text += "<blockquote>موردی نیست.</blockquote>\n"
+
+        buttons = []
+        for idx, u in enumerate(page_items, start=start_idx + 1):
+            uname = u.username or f"id:{u.user_id}"
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(uname)}</b>\n"
+            text += f"🆔 <code>{u.user_id}</code>\n"
+            text += "</blockquote>\n"
+            buttons.append(InlineKeyboardButton(f"{idx}. {uname[:18]}", callback_data=f"admin_remove_admin_confirm_{u.user_id}"))
+
+        keyboard = []
+        row = []
+        for btn in buttons:
+            row.append(btn)
+            if len(row) == 2:
+                keyboard.append(row); row=[]
+        if row: keyboard.append(row)
+        if total_pages > 1:
+            nav = []
+            if page > 0: nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_admins_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1: nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_admins_page_{page+1}"))
+            keyboard.append(nav)
+        keyboard.append([InlineKeyboardButton("➕ افزودن ادمین", callback_data="admin_add_admin")])
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ admin_manage_admins error: {e}")
+        return MAIN_MENU
 
 
 async def admin_add_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3414,15 +3647,59 @@ async def admin_manage_inventory(update: Update, context: ContextTypes.DEFAULT_T
     if not ok_admin:
         return MAIN_MENU
     query = update.callback_query
-    await query.answer()
-    tribes = get_all_tribes()
-    text = "📦 <b>مشاهده دارایی‌ها (فقط مشاهده)</b>\n\n"
-    keyboard = []
-    for t in tribes[:20]:
-        keyboard.append([InlineKeyboardButton(f"📦 {t.name}", callback_data=f"admin_inventory_view_{t.tribe_id}")])
-    keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    return MAIN_MENU
+    if query:
+        await query.answer()
+    try:
+        data = query.data if query else ""
+
+        if "_team_" not in data:
+            text = "🎒 <b>مدیریت دارایی‌ها (خزانه قبایل)</b>\n\n<blockquote>لطفاً ابتدا یک تیم را انتخاب کنید:</blockquote>"
+            await _safe_edit_text(query, text, reply_markup=_build_team_select_keyboard("admin_inventory"), parse_mode='HTML')
+            return MAIN_MENU
+
+        team, page = _parse_team_page(data)
+        tribes = get_all_tribes() or []
+        tribes = [t for t in tribes if getattr(t, 'team', None) == team]
+        page_items, page, total_pages, total, start_idx = _admin_paginate(tribes, page, 10)
+
+        text = f"🎒 <b>دارایی‌ها - تیم {safe_html(team)}</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد قبایل: {total}\n\n"
+        if not page_items:
+            text += "<blockquote>قبیله‌ای برای این تیم یافت نشد.</blockquote>\n"
+
+        buttons = []
+        for idx, t in enumerate(page_items, start=start_idx + 1):
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(t.name)}</b>\n"
+            text += f"🆔 <code>{safe_html(t.tribe_id)}</code>\n"
+            text += "</blockquote>\n"
+            buttons.append(InlineKeyboardButton(f"{idx}. {t.name[:14]}", callback_data=f"admin_inventory_view_{t.tribe_id}"))
+
+        keyboard = []
+        row = []
+        for btn in buttons:
+            row.append(btn)
+            if len(row) == 2:
+                keyboard.append(row); row = []
+        if row:
+            keyboard.append(row)
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_inventory_team_{team}_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_inventory_team_{team}_page_{page+1}"))
+            keyboard.append(nav)
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت به انتخاب تیم", callback_data="admin_inventory")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ admin_manage_inventory error: {e}")
+        return MAIN_MENU
 
 
 async def admin_inventory_view(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3504,27 +3781,46 @@ async def admin_manage_categories(update: Update, context: ContextTypes.DEFAULT_
     ok_admin, _q = await _require_admin(update)
     if not ok_admin:
         return MAIN_MENU
-    """مدیریت انواع سناریو"""
     query = update.callback_query
-    await query.answer()
-    
+    if query:
+        await query.answer()
     try:
-        cats = get_scenario_categories()
-        
-        text = "📂 <b>مدیریت انواع سناریو</b>\n\n"
-        keyboard = []
-        
-        for cat in cats:
+        data = query.data if query else ""
+        page = _admin_parse_page(data, "admin_categories_page_")
+        cats = get_scenario_categories() or []
+        page_items, page, total_pages, total, start_idx = _admin_paginate(cats, page, 10)
+
+        text = "📂 <b>مدیریت دسته‌بندی سناریو</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد کل: {total}\n\n"
+
+        buttons = []
+        for idx, cat in enumerate(page_items, start=start_idx + 1):
             lock_status = "🔒" if cat.is_locked else "🔓"
             group_status = "✅" if cat.group_id else "❌"
-            text += f"{lock_status} <b>{safe_html(cat.name)}</b> — گروه: {group_status}\n"
-            keyboard.append([InlineKeyboardButton(
-                f"{lock_status} {cat.name}",
-                callback_data=f"admin_cat_{cat.category_id}"
-            )])
-        
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(cat.name)}</b>\n"
+            text += f"وضعیت: {lock_status} | گروه: {group_status}\n"
+            text += f"🆔 <code>{safe_html(cat.category_id)}</code>\n"
+            text += "</blockquote>\n"
+            buttons.append(InlineKeyboardButton(f"{idx}. {cat.name[:18]}", callback_data=f"admin_cat_{cat.category_id}"))
+
+        keyboard = []
+        row = []
+        for btn in buttons:
+            row.append(btn)
+            if len(row) == 2:
+                keyboard.append(row); row=[]
+        if row: keyboard.append(row)
+        if total_pages > 1:
+            nav = []
+            if page > 0: nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_categories_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1: nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_categories_page_{page+1}"))
+            keyboard.append(nav)
         keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-        
+
         await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
@@ -3943,59 +4239,65 @@ async def admin_manage_players(update: Update, context: ContextTypes.DEFAULT_TYP
     ok_admin, _q = await _require_admin(update)
     if not ok_admin:
         return MAIN_MENU
-    """مدیریت پلیرها"""
     query = update.callback_query
-    await query.answer()
-    
+    if query:
+        await query.answer()
+
     try:
         from database import get_all_users
-        
-        users = get_all_users()
-        
-        if not users:
-            await _safe_edit_text(query, 
-                "👥 <b>مدیریت پلیرها</b>\n\nهیچ پلیری وجود ندارد.",
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")
-                ]]),
-                parse_mode='HTML'
-            )
+        data = query.data if query else ""
+
+        if "_team_" not in data:
+            text = "👥 <b>مدیریت پلیرها</b>\n\n<blockquote>لطفاً ابتدا یک تیم را انتخاب کنید:</blockquote>"
+            await _safe_edit_text(query, text, reply_markup=_build_team_select_keyboard("admin_players"), parse_mode='HTML')
             return MAIN_MENU
-        
-        text = f"👥 <b>مدیریت پلیرها</b>\n\n"
-        text += f"📊 تعداد کل: {len(users)}\n\n"
-        
+
+        team, page = _parse_team_page(data)
+        users = get_all_users() or []
+        users = [u for u in users if u.tribe and getattr(u.tribe, 'team', None) == team]
+        page_items, page, total_pages, total, start_idx = _admin_paginate(users, page, 10)
+
+        text = f"👥 <b>پلیرها - تیم {safe_html(team)}</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد کل: {total}\n\n"
+        if not page_items:
+            text += "<blockquote>پلیری برای این تیم یافت نشد.</blockquote>\n"
+
+        buttons = []
+        for idx, user in enumerate(page_items, start=start_idx + 1):
+            tribe_name = user.tribe.name if user.tribe else "بدون کشور"
+            username = user.username or "بدون نام"
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(username)}</b>\n"
+            text += f"🆔 <code>{user.user_id}</code> | 🏰 {safe_html(tribe_name)} | 💰 {user.money:,.0f}\n"
+            text += "</blockquote>\n"
+            buttons.append(InlineKeyboardButton(f"{idx}. {username[:14]}", callback_data=f"admin_player_{user.user_id}"))
+
         keyboard = []
-        for user in users[:50]:  # حداکثر ۵۰ تا
-            tribe = user.tribe
-            tribe_name = tribe.name if tribe else "بدون کشور"
-            
-            # یوزرنیم یا آیدی
-            username = user.username or f"id:{user.user_id}"
-            
-            text += f"• <b>{safe_html(user.username or 'بدون نام')}</b> (id: <code>{user.user_id}</code>)\n"
-            text += f"   🏰 {safe_html(tribe_name)}\n"
-            text += f"   💰 {user.money:,.0f} سکه\n\n"
-            
-            keyboard.append([InlineKeyboardButton(
-                f"👤 {username} — {tribe_name}",
-                callback_data=f"admin_player_{user.user_id}"
-            )])
-        
-        if len(users) > 50:
-            text += f"\n⚠️ فقط ۵۰ پلیر اول نمایش داده می‌شود (از {len(users)})."
-        
-        keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")])
-        
-        await _safe_edit_text(query, 
-            text,
-            reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode='HTML'
-        )
+        row = []
+        for btn in buttons:
+            row.append(btn)
+            if len(row) == 2:
+                keyboard.append(row); row = []
+        if row:
+            keyboard.append(row)
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_players_team_{team}_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_players_team_{team}_page_{page+1}"))
+            keyboard.append(nav)
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت به انتخاب تیم", callback_data="admin_players")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ admin_manage_players error: {e}")
-        await query.answer("❌ خطا", show_alert=True)
+        if query:
+            await query.answer("❌ خطا", show_alert=True)
         return MAIN_MENU
 
 
@@ -4003,39 +4305,53 @@ async def admin_player_options(update: Update, context: ContextTypes.DEFAULT_TYP
     ok_admin, _q = await _require_admin(update)
     if not ok_admin:
         return MAIN_MENU
-    """گزینه‌های مدیریت پلیر"""
     query = update.callback_query
-    await query.answer()
-    
-    player_id = int(query.data.replace("admin_player_", ""))
-    user = get_user(player_id)
-    
-    if not user:
-        await query.answer("❌ پلیر یافت نشد!")
-        return MAIN_MENU
-    
-    tribe_name = user.tribe.name if user.tribe else "بدون قبیله"
-    
-    text = f"👤 <b>مدیریت پلیر</b>\n\n"
-    text += f"نام: {user.username}\n"
-    text += f"آیدی: {user.user_id}\n"
-    text += f"قبیله: {tribe_name}\n"
-    text += f"پول: {user.money:,.0f} سکه\n"
-    
-    keyboard = [
-        [
-            InlineKeyboardButton("💰 تغییر پول", callback_data=f"admin_change_money_{player_id}"),
-            InlineKeyboardButton("🔁 تغییر قبیله", callback_data=f"admin_change_tribe_{player_id}")
-        ],
-        [
-            InlineKeyboardButton("❌ حذف", callback_data=f"admin_delete_player_{player_id}"),
-            InlineKeyboardButton("◀️ بازگشت", callback_data="admin_players")
-        ]
-    ]
-    
-    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    return MAIN_MENU
+    if query:
+        await query.answer()
 
+    try:
+        player_id = int(query.data.replace("admin_player_", ""))
+        user = get_user(player_id)
+
+        if not user:
+            if query:
+                await query.answer("❌ پلیر یافت نشد!", show_alert=True)
+            return MAIN_MENU
+
+        tribe_name = user.tribe.name if user.tribe else "بدون کشور"
+        team_name = user.tribe.team if (user.tribe and getattr(user.tribe, 'team', None)) else "نامشخص"
+        created_at = user.created_at.strftime('%Y-%m-%d') if getattr(user, 'created_at', None) else 'نامشخص'
+
+        text = "👤 <b>جزئیات پلیر</b>\n\n"
+        text += "<blockquote>"
+        text += f"📛 نام: {safe_html(user.username or 'بدون نام')}\n"
+        text += f"🆔 آیدی: <code>{user.user_id}</code>\n"
+        text += f"🏰 قبیله: {safe_html(tribe_name)} ({safe_html(team_name)})\n"
+        text += f"💰 موجودی: {user.money:,.0f} سکه\n"
+        text += f"📅 عضویت: {created_at}\n"
+        text += "</blockquote>"
+
+        keyboard = [
+            [InlineKeyboardButton("💰 تغییر پول", callback_data=f"admin_change_money_{user_id}")],
+            [InlineKeyboardButton("🏰 تغییر قبیله", callback_data=f"admin_change_tribe_{user_id}")],
+            [InlineKeyboardButton("❌ حذف پلیر", callback_data=f"admin_delete_player_{user_id}")],
+            [InlineKeyboardButton("◀️ بازگشت به لیست", callback_data="admin_players")]
+        ]
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ admin_player_options error: {e}")
+        if query:
+            await query.answer("❌ خطا", show_alert=True)
+        return MAIN_MENU
+
+
+async def admin_noop(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+    return MAIN_MENU
 
 async def admin_change_money(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ok_admin, _q = await _require_admin(update)
@@ -4179,60 +4495,115 @@ async def admin_manage_scenarios(update: Update, context: ContextTypes.DEFAULT_T
     ok_admin, _q = await _require_admin(update)
     if not ok_admin:
         return MAIN_MENU
-    """مدیریت سناریوها"""
     query = update.callback_query
-    await query.answer()
+    if query:
+        await query.answer()
+    try:
+        data = query.data if query else ""
 
-    pending_scenarios = get_pending_scenarios()
+        if "_team_" not in data:
+            text = "⚔️ <b>مدیریت سناریوها (در انتظار)</b>\n\n<blockquote>لطفاً ابتدا یک تیم را انتخاب کنید:</blockquote>"
+            await _safe_edit_text(query, text, reply_markup=_build_team_select_keyboard("admin_scenarios"), parse_mode='HTML')
+            return MAIN_MENU
 
-    text = "📜 <b>مدیریت سناریوها</b>\n\n"
-    text += f"سناریوهای در انتظار: {len(pending_scenarios)}\n\n"
+        team, page = _parse_team_page(data)
+        pending_scenarios = get_pending_scenarios() or []
+        pending_scenarios = [sc for sc in pending_scenarios if getattr(sc, 'tribe', None) and getattr(sc.tribe, 'team', None) == team]
+        page_items, page, total_pages, total, start_idx = _admin_paginate(pending_scenarios, page, 10)
 
-    keyboard = []
-    for scenario in pending_scenarios[:10]:
-        tribe_name = scenario.tribe.name if scenario.tribe else "?"
-        text += f"• {tribe_name} - {scenario.operation_type}\n"
-        keyboard.append([InlineKeyboardButton(
-            f"🔍 {tribe_name} - {scenario.operation_type}",
-            callback_data=f"admin_scenario_{scenario.id}"
-        )])
+        text = f"⚔️ <b>سناریوها (در انتظار) - تیم {safe_html(team)}</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد کل: {total}\n\n"
+        if not page_items:
+            text += "<blockquote>سناریوی در انتظاری برای این تیم نیست.</blockquote>\n"
 
-    keyboard.extend([
-        [InlineKeyboardButton("📋 همه سناریوها", callback_data="admin_all_scenarios")],
-        [InlineKeyboardButton("◀️ بازگشت", callback_data="admin_panel")]
-    ])
+        buttons = []
+        for idx, scenario in enumerate(page_items, start=start_idx + 1):
+            tribe_name = scenario.tribe.name if scenario.tribe else "?"
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(tribe_name)}</b>\n"
+            text += f"🎭 {safe_html(getattr(scenario,'operation_type','-'))} | 🆔 <code>{scenario.id}</code>\n"
+            text += "</blockquote>\n"
+            buttons.append(InlineKeyboardButton(f"{idx}. {tribe_name[:14]}", callback_data=f"admin_scenario_{scenario.id}"))
 
-    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    return MAIN_MENU
+        keyboard = []
+        row = []
+        for btn in buttons:
+            row.append(btn)
+            if len(row) == 2:
+                keyboard.append(row); row = []
+        if row:
+            keyboard.append(row)
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_scenarios_team_{team}_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_scenarios_team_{team}_page_{page+1}"))
+            keyboard.append(nav)
+        keyboard.append([InlineKeyboardButton("📋 همه سناریوها", callback_data="admin_all_scenarios")])
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت به انتخاب تیم", callback_data="admin_scenarios")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ admin_manage_scenarios error: {e}")
+        return MAIN_MENU
 
 
 async def admin_all_scenarios(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ok_admin, _q = await _require_admin(update)
     if not ok_admin:
         return MAIN_MENU
-    """لیست همه سناریوها"""
     query = update.callback_query
-    await query.answer()
+    if query:
+        await query.answer()
+    try:
+        data = query.data if query else ""
+        page = _admin_parse_page(data, "admin_all_scenarios_page_")
+        scenarios = get_all_scenarios() or []
+        page_items, page, total_pages, total, start_idx = _admin_paginate(scenarios, page, 10)
 
-    scenarios = get_all_scenarios()
-    text = "📋 <b>همه سناریوها</b>\n\n"
-    keyboard = []
+        text = "📋 <b>همه سناریوها</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد کل: {total}\n\n"
 
-    if not scenarios:
-        text += "سناریویی وجود ندارد.\n"
-    else:
-        for sc in scenarios[:20]:
+        buttons = []
+        if not page_items:
+            text += "سناریویی وجود ندارد.\n"
+        for idx, sc in enumerate(page_items, start=start_idx + 1):
             tribe_name = sc.tribe.name if sc.tribe else "?"
             status = sc.status or "?"
-            text += f"• {tribe_name} | {sc.operation_type} | {status}\n"
-            keyboard.append([InlineKeyboardButton(
-                f"🔍 {tribe_name} - {sc.operation_type} ({status})",
-                callback_data=f"admin_scenario_{sc.id}"
-            )])
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(tribe_name)}</b>\n"
+            text += f"🎭 {safe_html(getattr(sc,'operation_type','-'))} | 📌 {safe_html(status)}\n"
+            text += f"🆔 <code>{sc.id}</code>\n"
+            text += "</blockquote>\n"
+            buttons.append(InlineKeyboardButton(f"{idx}. {tribe_name[:14]}", callback_data=f"admin_scenario_{sc.id}"))
 
-    keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_scenarios")])
-    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    return MAIN_MENU
+        keyboard = []
+        row = []
+        for btn in buttons:
+            row.append(btn)
+            if len(row) == 2:
+                keyboard.append(row); row=[]
+        if row: keyboard.append(row)
+        if total_pages > 1:
+            nav = []
+            if page > 0: nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_all_scenarios_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1: nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_all_scenarios_page_{page+1}"))
+            keyboard.append(nav)
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="admin_scenarios")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ admin_all_scenarios error: {e}")
+        return MAIN_MENU
 
 
 async def admin_scenario_details(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4920,6 +5291,8 @@ def main():
                 CallbackQueryHandler(confirm_transfer, pattern="^transfer_to_"),
 
                 # ادمین - قبایل
+                CallbackQueryHandler(admin_manage_tribes, pattern="^admin_tribes_team_"),
+                CallbackQueryHandler(admin_manage_tribes, pattern="^admin_tribes_page_"),
                 CallbackQueryHandler(admin_manage_tribes, pattern="^admin_tribes$"),
                 CallbackQueryHandler(admin_tribe_details, pattern="^admin_tribe_full_"),
                 CallbackQueryHandler(admin_tribe_details, pattern="^admin_tribe_"),
@@ -4940,6 +5313,8 @@ def main():
                 CallbackQueryHandler(admin_delete_invite, pattern="^admin_delete_invite_"),
 
                 # ادمین - بازارچه
+                CallbackQueryHandler(admin_manage_shop, pattern="^admin_shop_team_"),
+                CallbackQueryHandler(admin_manage_shop, pattern="^admin_shop_page_"),
                 CallbackQueryHandler(admin_manage_shop, pattern="^admin_shop$"),
                 CallbackQueryHandler(admin_item_details, pattern="^admin_item_"),
                 CallbackQueryHandler(admin_add_item, pattern="^admin_add_item$"),
@@ -4949,6 +5324,8 @@ def main():
                 CallbackQueryHandler(admin_delete_item_execute, pattern="^admin_delete_item_execute_"),
 
                 # ادمین - معادن
+                CallbackQueryHandler(admin_manage_income, pattern="^admin_income_team_"),
+                CallbackQueryHandler(admin_manage_income, pattern="^admin_income_page_"),
                 CallbackQueryHandler(admin_manage_income, pattern="^admin_income$"),
                 CallbackQueryHandler(admin_send_income_all, pattern="^admin_send_income_all$"),
                 CallbackQueryHandler(admin_income_details, pattern="^admin_income_detail_"),
@@ -4957,12 +5334,14 @@ def main():
                 CallbackQueryHandler(admin_delete_income_execute, pattern="^admin_delete_income_execute_"),
 
                 # ادمین - ادمین‌ها
+                CallbackQueryHandler(admin_manage_admins, pattern="^admin_admins_page_"),
                 CallbackQueryHandler(admin_manage_admins, pattern="^admin_admins$"),
                 CallbackQueryHandler(admin_add_admin, pattern="^admin_add_admin$"),
                 CallbackQueryHandler(admin_remove_admin_confirm, pattern="^admin_remove_admin_confirm_"),
                 CallbackQueryHandler(admin_remove_admin_execute, pattern="^admin_remove_admin_execute_"),
 
                 # ادمین - دارایی/دسته‌بندی
+                CallbackQueryHandler(admin_manage_inventory, pattern="^admin_inventory_team_"),
                 CallbackQueryHandler(admin_manage_inventory, pattern="^admin_inventory$"),
                 CallbackQueryHandler(admin_inventory_view, pattern="^admin_inventory_view_"),
                 CallbackQueryHandler(admin_clear_inventory_confirm, pattern="^admin_clear_inventory_confirm_"),
@@ -4975,17 +5354,24 @@ def main():
                 CallbackQueryHandler(admin_delete_category_confirm, pattern="^admin_delete_cat_confirm_"),
                 CallbackQueryHandler(admin_delete_category_execute, pattern="^admin_delete_cat_execute_"),
                 CallbackQueryHandler(admin_category_details, pattern="^admin_cat_"),
+                CallbackQueryHandler(admin_manage_categories, pattern="^admin_categories_page_"),
                 CallbackQueryHandler(admin_manage_categories, pattern="^admin_categories$"),
 
                 # ادمین - پلیرها/سناریوها
+                CallbackQueryHandler(admin_manage_players, pattern="^admin_players_team_"),
+                CallbackQueryHandler(admin_manage_players, pattern="^admin_players_page_"),
                 CallbackQueryHandler(admin_manage_players, pattern="^admin_players$"),
                 CallbackQueryHandler(process_change_tribe, pattern="^admin_change_tribe_to_"),
                 CallbackQueryHandler(admin_change_tribe, pattern="^admin_change_tribe_"),
                 CallbackQueryHandler(admin_player_options, pattern="^admin_player_"),
+                CallbackQueryHandler(admin_noop, pattern="^admin_noop$"),
                 CallbackQueryHandler(admin_change_money, pattern="^admin_change_money_"),
                 CallbackQueryHandler(admin_delete_player, pattern="^admin_delete_player_"),
                 CallbackQueryHandler(confirm_delete_player, pattern="^confirm_delete_"),
+                CallbackQueryHandler(admin_manage_scenarios, pattern="^admin_scenarios_team_"),
+                CallbackQueryHandler(admin_manage_scenarios, pattern="^admin_scenarios_page_"),
                 CallbackQueryHandler(admin_manage_scenarios, pattern="^admin_scenarios$"),
+                CallbackQueryHandler(admin_all_scenarios, pattern="^admin_all_scenarios_page_"),
                 CallbackQueryHandler(admin_all_scenarios, pattern="^admin_all_scenarios$"),
                 CallbackQueryHandler(admin_scenario_details, pattern="^admin_scenario_"),
                 CallbackQueryHandler(approve_scenario, pattern="^approve_scenario_"),
