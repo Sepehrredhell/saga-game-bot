@@ -56,6 +56,20 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# ━━━━━━━━━━━━━━━━━━━━ متغیرهای ضد اسپم ━━━━━━━━━━━━━━━━━━━━
+import time
+
+user_last_click_time = {}
+user_last_text_time = {}
+user_spam_warnings = {}
+user_ban_until = {}
+
+CLICK_TIMEOUT = 1.5     # محدودیت کلیک (ثانیه)
+TEXT_TIMEOUT = 3.0      # محدودیت پیام (ثانیه)
+BAN_DURATION = 600      # مدت زمان بن (۱۰ دقیقه = ۶۰۰ ثانیه)
+MAX_WARNINGS = 3        # حداکثر اخطار قبل از بن
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
 
 def safe_html(value) -> str:
     """Escape متن داینامیک برای parse_mode=HTML"""
@@ -163,6 +177,76 @@ async def _safe_edit_text(query, text, reply_markup=None, parse_mode='HTML'):
             pass
         else:
             raise
+
+async def anti_spam_middleware(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """ضد اسپم و بن موقت"""
+    from telegram.ext import ApplicationHandlerStop
+    
+    user_id = None
+    if update.effective_user:
+        user_id = update.effective_user.id
+    elif update.callback_query and update.callback_query.from_user:
+        user_id = update.callback_query.from_user.id
+        
+    if not user_id:
+        return
+
+    # ادمین‌ها معاف هستند
+    if is_admin(user_id):
+        return
+
+    current_time = time.time()
+
+    # ۱. چک کردن بن
+    if user_id in user_ban_until and current_time < user_ban_until[user_id]:
+        remaining = int((user_ban_until[user_id] - current_time) / 60)
+        msg = f"🚫 شما به دلیل اسپم تا {remaining} دقیقه دیگر مسدود هستید."
+        if update.callback_query:
+            try: await update.callback_query.answer(msg, show_alert=True)
+            except: pass
+        elif update.message:
+            await update.message.reply_text(msg)
+        raise ApplicationHandlerStop
+
+    # ۲. تشخیص اسپم
+    is_spam = False
+    if update.callback_query:
+        last_time = user_last_click_time.get(user_id, 0)
+        if current_time - last_time < CLICK_TIMEOUT:
+            is_spam = True
+        user_last_click_time[user_id] = current_time
+        
+    elif update.message and update.message.text:
+        state = context.user_data.get('_current_state')
+        if state and str(state).startswith(('BM_', 'SHOP_', 'SCENARIO_', 'ADMIN_')):
+            return
+        last_time = user_last_text_time.get(user_id, 0)
+        if current_time - last_time < TEXT_TIMEOUT:
+            is_spam = True
+        user_last_text_time[user_id] = current_time
+
+    # ۳. اعمال محدودیت و بن
+    if is_spam:
+        warnings = user_spam_warnings.get(user_id, 0) + 1
+        user_spam_warnings[user_id] = warnings
+
+        if warnings >= MAX_WARNINGS:
+            user_ban_until[user_id] = current_time + BAN_DURATION
+            user_spam_warnings[user_id] = 0
+            msg = "🚫 شما به دلیل اسپم بیش از حد، برای ۱۰ دقیقه مسدود شدید."
+            if update.callback_query:
+                await update.callback_query.answer(msg, show_alert=True)
+            elif update.message:
+                await update.message.reply_text(msg)
+        else:
+            msg = f"⚠️ لطفاً آرام‌تر! (اخطار {warnings} از {MAX_WARNINGS})"
+            if update.callback_query:
+                await update.callback_query.answer(msg, show_alert=True)
+            elif update.message:
+                await update.message.reply_text(msg)
+                
+        raise ApplicationHandlerStop
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """هندلر دستور شروع — خوشامدگویی جدید"""
@@ -5786,6 +5870,7 @@ def main():
     # لاگ همه آپدیت‌ها قبل از هر handler
     # middleware: maintenance mode (blocks non-admins)
     app.add_handler(TypeHandler(Update, check_maintenance), group=-100)
+    app.add_handler(TypeHandler(Update, anti_spam_middleware), group=-50)
 
     app.add_handler(TypeHandler(Update, log_all_updates), group=-1)
 
