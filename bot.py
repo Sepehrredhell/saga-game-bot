@@ -64,10 +64,10 @@ user_last_text_time = {}
 user_spam_warnings = {}
 user_ban_until = {}
 
-CLICK_TIMEOUT = 1.5     # محدودیت کلیک (ثانیه)
-TEXT_TIMEOUT = 3.0      # محدودیت پیام (ثانیه)
-BAN_DURATION = 600      # مدت زمان بن (۱۰ دقیقه = ۶۰۰ ثانیه)
-MAX_WARNINGS = 3        # حداکثر اخطار قبل از بن
+CLICK_TIMEOUT = 0.8     # محدودیت کلیک (ثانیه)
+TEXT_TIMEOUT = 1.5      # محدودیت پیام (ثانیه)
+BAN_DURATION = 120      # مدت زمان بن (۱۰ دقیقه = ۶۰۰ ثانیه)
+MAX_WARNINGS = 7        # حداکثر اخطار قبل از بن
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 
@@ -243,7 +243,7 @@ async def anti_spam_middleware(update: Update, context: ContextTypes.DEFAULT_TYP
             elif update.message:
                 await update.message.reply_text(msg)
         else:
-            msg = f"⚠️ لطفاً آرام‌تر! (اخطار {warnings} از {MAX_WARNINGS})"
+            msg = f"⚠️ لطفاً آرام‌تر لاشی! (اخطار {warnings} از {MAX_WARNINGS})"
             if update.callback_query:
                 await update.callback_query.answer(msg, show_alert=True)
             elif update.message:
@@ -2326,7 +2326,7 @@ async def enter_transfer_quantity(update: Update, context: ContextTypes.DEFAULT_
                 )
                 return MAIN_MENU
             
-            text = "🔄 <b>انتخاب قبیله مقصد</b>\n\n"
+            text = "🔄 انتخاب قبیله مقصد \n\n"
             text += "قبیله مقصد را انتخاب کنید:\n"
             
             keyboard = []
