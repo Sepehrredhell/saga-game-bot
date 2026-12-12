@@ -208,7 +208,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         register_user(user.id, user.first_name)
 
     text = (
-        f"🌑 <b>به دنیای SAGA خوش آمدی، {safe_html(first_name)}</b>\n\n"
+        f"🌑 <b>به دنیای Zero Game خوش آمدی، {safe_html(first_name)}</b>\n\n"
         f"در سرزمینی که جنگ همه چیز را بلعیده،\n"
         f"سه تیم برای بقا می‌جنگند:\n\n"
         f"🐺 <b>گرگینه‌ها</b> — وحشی، سریع، بی‌رحم\n"
@@ -226,29 +226,31 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_admin_user:
         keyboard.append([InlineKeyboardButton("⚫ پنل ادمین", callback_data="admin_panel")])
 
-    # ارسال با عکس (اگه file_id تنظیم شده)
-    from config import WELCOME_BANNER_FILE_ID
-    if WELCOME_BANNER_FILE_ID and not WELCOME_BANNER_FILE_ID.startswith("AgACAgQAAxkBAAI...") and not WELCOME_BANNER_FILE_ID.startswith("PASTE_"):
+    # ارسال عکس خوشامدگویی از فایل فیزیکی (با fallback به متن)
+    import os
+    from config import WELCOME_BANNER_PATH
+    if os.path.exists(WELCOME_BANNER_PATH):
         try:
-            await context.bot.send_photo(
-                user.id,
-                photo=WELCOME_BANNER_FILE_ID,
-                caption=text,
-                reply_markup=InlineKeyboardMarkup(keyboard),
-                parse_mode='HTML'
-            )
+            with open(WELCOME_BANNER_PATH, 'rb') as photo:
+                await context.bot.send_photo(
+                    chat_id=user.id,
+                    photo=photo,
+                    caption=text,
+                    reply_markup=InlineKeyboardMarkup(keyboard),
+                    parse_mode='HTML'
+                )
         except Exception as e:
-            logger.warning(f"⚠️ ارسال عکس ناموفق: {e} — fallback به متن")
+            logger.error(f"خطا در ارسال عکس خوشامدگویی: {e}")
             await context.bot.send_message(
-                user.id,
-                text,
+                chat_id=user.id,
+                text=text,
                 reply_markup=InlineKeyboardMarkup(keyboard),
                 parse_mode='HTML'
             )
     else:
         await context.bot.send_message(
-            user.id,
-            text,
+            chat_id=user.id,
+            text=text,
             reply_markup=InlineKeyboardMarkup(keyboard),
             parse_mode='HTML'
         )
@@ -4229,7 +4231,7 @@ async def process_change_tribe(update: Update, context: ContextTypes.DEFAULT_TYP
     if not player_id:
         await query.answer("❌ خطا: کاربر انتخاب نشده.", show_alert=True)
         return MAIN_MENU
-    ok = assign_user_to_tribe(player_id, new_tribe_id)
+    ok = assign_user_to_tribe(player_id, new_tribe_id, is_admin_transfer=True)
     context.user_data.pop('admin_change_tribe_user_id', None)
     if ok:
         tribe = get_tribe(new_tribe_id)
@@ -5428,7 +5430,8 @@ async def bm_receive_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # post to channel
     try:
-        from config import BLACK_MARKET_BANNER_FILE_ID, CHANNEL_ID
+        import os
+        from config import BLACK_MARKET_BANNER_PATH, CHANNEL_ID
         seller_name = update.effective_user.username or update.effective_user.full_name or str(update.effective_user.id)
         tribe_name = user.tribe.name if user.tribe else "-"
         caption = (
@@ -5442,8 +5445,14 @@ async def bm_receive_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"💰 قیمت کل: {total:,.0f} سکه"
             f"</blockquote>"
         )
-        if BLACK_MARKET_BANNER_FILE_ID and str(BLACK_MARKET_BANNER_FILE_ID).strip() and "PASTE_FILE_ID_HERE" not in str(BLACK_MARKET_BANNER_FILE_ID):
-            await context.bot.send_photo(chat_id=CHANNEL_ID, photo=BLACK_MARKET_BANNER_FILE_ID, caption=caption, parse_mode='HTML')
+        if os.path.exists(BLACK_MARKET_BANNER_PATH):
+            with open(BLACK_MARKET_BANNER_PATH, 'rb') as photo:
+                await context.bot.send_photo(
+                    chat_id=CHANNEL_ID,
+                    photo=photo,
+                    caption=caption,
+                    parse_mode='HTML'
+                )
         else:
             await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode='HTML')
     except Exception as e:

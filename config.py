@@ -393,7 +393,8 @@ DAILY_INCOME_HOUR = 12  # ساعت واریز درآمد روزانه
 
 # ─── عکس بنر خوشامدگویی ───
 # آیدی فایل عکس (بعد از آپلود در تلگرام، file_id را بگیر)
-WELCOME_BANNER_FILE_ID = "AgACAgQAAxkBAAIFY2sZJ2jXaoYt3ZZ5c8zQw95fdrDgAAKlEGsbQ6PIUINrg90ifMSTAQADAgADeQADPQQ"  # ← باید با file_id واقعی جایگزین شود
+# مسیرهای عکس‌ها
+WELCOME_BANNER_PATH = "assets/welcome.jpg"
 
 # ─── رنگ تیم‌ها ───
 TEAM_COLORS = {
@@ -695,5 +696,5 @@ TUTORIAL_TOPICS = {
 
 
 # ─── بازار سیاه ───
-BLACK_MARKET_BANNER_FILE_ID = "AgACAgQAAxkBAAIGA2sZvODo5GBB2J5h38HGDfNGCMOFAALPEWsbQ6PIUNTs8jEGCJ96AQADAgADeQADPQQ"  # file_id عکس بازار سیاه (اختیاری)
+BLACK_MARKET_BANNER_PATH = "assets/black_market.jpg"
 BLACK_MARKET_MAX_LISTINGS = 5

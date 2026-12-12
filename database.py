@@ -323,39 +323,40 @@ def get_tribes_by_team(team: str) -> list:
         session.close()
 
 
-def assign_user_to_tribe(user_id: int, tribe_id: str, invite_code: str = None) -> bool:
-    """نسبت دادن کاربر به قبیله"""
+def assign_user_to_tribe(user_id: int, tribe_id: str, invite_code: str = None, is_admin_transfer: bool = False) -> bool:
+    """انتساب کاربر به قبیله"""
     session = SessionLocal()
     try:
         user = session.query(User).filter(User.user_id == user_id).first()
         tribe = session.query(Tribe).filter(Tribe.tribe_id == tribe_id).first()
-        
+
         if not user or not tribe:
             return False
-        
-        # چک قفل
-        if tribe.is_locked:
+
+        # چک قفل (فقط اگر انتقال توسط ادمین نباشد)
+        if tribe.is_locked and not is_admin_transfer:
             if not invite_code:
                 logger.warning(f"🔒 تلاش برای ورود بدون کد به قبیله قفل {tribe.name}")
                 return False
             result = validate_invite_code(invite_code)
             if not result["valid"] or result["tribe"].tribe_id != tribe_id:
                 return False
-        
+
         # چک ظرفیت
         from config import MAX_TRIBE_MEMBERS
         member_count = session.query(User).filter(User.tribe_id == tribe.id).count()
         if member_count >= MAX_TRIBE_MEMBERS:
             return False
-        
+
         user.tribe_id = tribe.id
         user.money = INITIAL_PLAYER_MONEY
         user.updated_at = datetime.now()
         session.commit()
-        
-        if invite_code:
+
+        # اگر کد استفاده شده، غیرفعالش کن (فقط مسیر عادی)
+        if invite_code and not is_admin_transfer:
             use_invite_code(invite_code, user_id)
-        
+
         logger.info(f"✅ کاربر {user_id} به قبیله {tribe.name} اضافه شد")
         return True
     except Exception as e:
