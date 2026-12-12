@@ -205,3 +205,19 @@ class BotState(Base):
     maintenance_message = Column(Text, default="🛠️ ربات در حال تعمیر است. لطفاً بعداً تلاش کنید.")
     updated_by = Column(Integer, nullable=True)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class BlackMarketListing(Base):
+    """آگهی بازار سیاه"""
+    __tablename__ = "black_market_listings"
+
+    id = Column(Integer, primary_key=True)
+    seller_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    item_id = Column(Integer, ForeignKey("items.id"), nullable=False)
+    quantity = Column(Integer, default=1)
+    price_per_unit = Column(Float, nullable=False)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    seller = relationship("User")
+    item = relationship("Item")

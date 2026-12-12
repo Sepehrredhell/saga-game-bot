@@ -7,7 +7,8 @@ from sqlalchemy.orm import sessionmaker, Session, joinedload
 from sqlalchemy.exc import SQLAlchemyError
 from models import (
     Base, User, Tribe, Item, Inventory, IncomeSource, 
-    Announcement, ScenarioCategory, Scenario, Admin, InviteCode, BotState
+    Announcement, ScenarioCategory, Scenario, Admin, InviteCode,
+    BotState, BlackMarketListing
 )
 from config import (
     DATABASE_URL, TRIBES_DATA, SHOP_ITEMS, INCOME_SOURCES, 
@@ -1617,5 +1618,223 @@ def set_maintenance(is_maintenance: bool, updated_by: int = None, message: str =
         session.rollback()
         logger.error(f"Error setting maintenance mode: {e}")
         return False
+    finally:
+        session.close()
+
+
+# ━━━━━━━━━━━━━━━━━━━━ Black Market ━━━━━━━━━━━━━━━━━━━━
+
+
+def get_user_active_listings(user_id: int) -> list:
+    """Active listings for a telegram user (eager-loaded)."""
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter(User.user_id == user_id).first()
+        if not user:
+            return []
+        listings = (
+            session.query(BlackMarketListing)
+            .options(
+                joinedload(BlackMarketListing.seller).joinedload(User.tribe),
+                joinedload(BlackMarketListing.item),
+            )
+            .filter(BlackMarketListing.seller_id == user.id, BlackMarketListing.is_active == True)
+            .order_by(BlackMarketListing.created_at.desc())
+            .all()
+        )
+        result = []
+        for listing in listings:
+            try:
+                _ = listing.seller
+                if listing.seller:
+                    _ = listing.seller.tribe
+                _ = listing.item
+                session.expunge(listing)
+                result.append(listing)
+            except Exception as e:
+                logger.warning(f"⚠️ خطا در expunge listing {getattr(listing,'id',None)}: {e}")
+                continue
+        return result
+    finally:
+        session.close()
+
+
+def get_active_black_market_listings(exclude_user_id: int = None) -> list:
+    """All active listings (optionally exclude seller telegram id), eager-loaded."""
+    session = SessionLocal()
+    try:
+        listings = (
+            session.query(BlackMarketListing)
+            .options(
+                joinedload(BlackMarketListing.seller).joinedload(User.tribe),
+                joinedload(BlackMarketListing.item),
+            )
+            .filter(BlackMarketListing.is_active == True)
+            .order_by(BlackMarketListing.created_at.desc())
+            .all()
+        )
+        result = []
+        for listing in listings:
+            try:
+                if exclude_user_id and listing.seller and listing.seller.user_id == exclude_user_id:
+                    continue
+                _ = listing.seller
+                if listing.seller:
+                    _ = listing.seller.tribe
+                _ = listing.item
+                session.expunge(listing)
+                result.append(listing)
+            except Exception as e:
+                logger.warning(f"⚠️ خطا در expunge listing {getattr(listing,'id',None)}: {e}")
+                continue
+        return result
+    finally:
+        session.close()
+def add_black_market_listing(seller_user_id: int, item_numeric_id: int, quantity: int, price: float):
+    """Create listing: remove items from seller inventory and list them."""
+    session = SessionLocal()
+    try:
+        from config import BLACK_MARKET_MAX_LISTINGS
+        user = session.query(User).filter(User.user_id == seller_user_id).first()
+        if not user:
+            return (False, "کاربر یافت نشد")
+        if not user.tribe_id:
+            return (False, "ابتدا باید عضو قبیله باشید")
+
+        qty = int(quantity)
+        price = float(price)
+        if qty <= 0:
+            return (False, "تعداد نامعتبر است")
+        if price <= 0:
+            return (False, "قیمت نامعتبر است")
+
+        active_count = (session.query(BlackMarketListing)
+                        .filter(BlackMarketListing.seller_id == user.id,
+                                BlackMarketListing.is_active == True)
+                        .count())
+        if active_count >= int(BLACK_MARKET_MAX_LISTINGS):
+            return (False, f"شما به محدودیت {int(BLACK_MARKET_MAX_LISTINGS)} آگهی فعال رسیده‌اید.")
+
+        item = session.query(Item).filter(Item.id == item_numeric_id).first()
+        if not item:
+            return (False, "آیتم یافت نشد")
+
+        inv = (session.query(Inventory)
+               .filter(Inventory.tribe_id == user.tribe_id, Inventory.item_id == item.id)
+               .first())
+        if not inv or inv.quantity < qty:
+            have = inv.quantity if inv else 0
+            return (False, f"موجودی کافی نیست (موجودی: {have})")
+
+        inv.quantity -= qty
+        if inv.quantity <= 0:
+            session.delete(inv)
+
+        listing = BlackMarketListing(
+            seller_id=user.id,
+            item_id=item.id,
+            quantity=qty,
+            price_per_unit=price,
+            is_active=True
+        )
+        session.add(listing)
+        session.commit()
+        session.refresh(listing)
+        listing_id = listing.id
+        item_name = item.name
+        return (True, "ok", {"listing_id": listing_id, "item_name": item_name, "quantity": qty, "price": price})
+    except Exception as e:
+        session.rollback()
+        logger.error(f"add_black_market_listing error: {e}")
+        return (False, "خطای داخلی")
+    finally:
+        session.close()
+
+
+def cancel_black_market_listing(listing_id: int, seller_user_id: int):
+    """Cancel listing and return items to seller tribe inventory."""
+    session = SessionLocal()
+    try:
+        user = session.query(User).filter(User.user_id == seller_user_id).first()
+        if not user:
+            return (False, "کاربر یافت نشد")
+        listing = (session.query(BlackMarketListing)
+                   .options(joinedload(BlackMarketListing.item))
+                   .filter(BlackMarketListing.id == listing_id, BlackMarketListing.is_active == True)
+                   .first())
+        if not listing:
+            return (False, "آگهی یافت نشد")
+        if listing.seller_id != user.id:
+            return (False, "این آگهی متعلق به شما نیست")
+        if not user.tribe_id:
+            return (False, "شما قبیله ندارید")
+
+        inv = (session.query(Inventory)
+               .filter(Inventory.tribe_id == user.tribe_id, Inventory.item_id == listing.item_id)
+               .first())
+        if inv:
+            inv.quantity += listing.quantity
+        else:
+            session.add(Inventory(tribe_id=user.tribe_id, item_id=listing.item_id, quantity=listing.quantity))
+
+        listing.is_active = False
+        session.commit()
+        return (True, "آگهی لغو شد و آیتم به خزانه برگشت")
+    except Exception as e:
+        session.rollback()
+        logger.error(f"cancel_black_market_listing error: {e}")
+        return (False, "خطای داخلی")
+    finally:
+        session.close()
+
+
+def buy_black_market_listing(listing_id: int, buyer_user_id: int):
+    """Buy a listing: transfer money seller<-buyer and item to buyer tribe."""
+    session = SessionLocal()
+    try:
+        buyer = session.query(User).filter(User.user_id == buyer_user_id).first()
+        if not buyer:
+            return (False, "کاربر یافت نشد")
+        if not buyer.tribe_id:
+            return (False, "ابتدا باید عضو قبیله باشید")
+
+        listing = (session.query(BlackMarketListing)
+                   .options(joinedload(BlackMarketListing.item), joinedload(BlackMarketListing.seller))
+                   .filter(BlackMarketListing.id == listing_id, BlackMarketListing.is_active == True)
+                   .first())
+        if not listing:
+            return (False, "این آگهی دیگر فعال نیست")
+        if listing.seller and listing.seller.user_id == buyer_user_id:
+            return (False, "نمی‌توانید آگهی خودتان را بخرید")
+
+        total_price = float(listing.price_per_unit) * int(listing.quantity)
+        if (buyer.money or 0) < total_price:
+            return (False, f"پول کافی ندارید (نیاز: {total_price:,.0f})")
+
+        seller = session.query(User).filter(User.id == listing.seller_id).first()
+        if not seller:
+            return (False, "فروشنده یافت نشد")
+
+        buyer.money = (buyer.money or 0) - total_price
+        seller.money = (seller.money or 0) + total_price
+
+        inv = (session.query(Inventory)
+               .filter(Inventory.tribe_id == buyer.tribe_id, Inventory.item_id == listing.item_id)
+               .first())
+        if inv:
+            inv.quantity += listing.quantity
+        else:
+            session.add(Inventory(tribe_id=buyer.tribe_id, item_id=listing.item_id, quantity=listing.quantity))
+
+        listing.is_active = False
+        item_name = listing.item.name if listing.item else "آیتم"
+        qty = listing.quantity
+        seller_tg_id = seller.user_id
+        session.commit()
+        return (True, "خرید انجام شد", {"item_name": item_name, "quantity": qty, "total_price": total_price, "seller_user_id": seller_tg_id})
+    except Exception as e:
+        session.rollback()
+        logger.error(f"buy_black_market_listing error: {e}")
+        return (False, "خطای داخلی")
     finally:
         session.close()

@@ -45,7 +45,9 @@ from database import (
     clear_inventory, add_scenario_category, update_scenario_category, safe_delete_scenario_category,
     get_scenario_category_by_id, update_scenario_category_group,
     lock_scenario_category, unlock_scenario_category,
-    update_scenario_status_v2, set_scenario_group_message
+    update_scenario_status_v2, set_scenario_group_message,
+    get_user_active_listings, get_active_black_market_listings, add_black_market_listing,
+    cancel_black_market_listing, buy_black_market_listing
 )
 
 logging.basicConfig(
@@ -85,8 +87,9 @@ def get_team_info(team):
     ADMIN_ENTERING_PRICE, ADMIN_ENTERING_ADMIN_ID,
     ADMIN_ADD_CATEGORY_ID, ADMIN_ADD_CATEGORY_NAME, ADMIN_ADD_CATEGORY_LINK,
     ADMIN_EDIT_CATEGORY_NAME, ADMIN_EDIT_CATEGORY_LINK,
-    INCOME_ENTERING_QUANTITY, ADMIN_ENTERING_GROUP_ID
-) = range(31)
+    INCOME_ENTERING_QUANTITY, ADMIN_ENTERING_GROUP_ID,
+    BM_ENTERING_QTY, BM_ENTERING_PRICE
+) = range(33)
 
 # متغیر برای ذخیره وضعیت سناریو
 user_scenario_state = {}
@@ -112,6 +115,9 @@ def get_main_keyboard():
         [
             InlineKeyboardButton("👤 پروفایل", callback_data="profile"),
             InlineKeyboardButton("📖 آموزش", callback_data="tutorial")
+        ],
+        [
+            InlineKeyboardButton("🕶️ بازار سیاه", callback_data="black_market")
         ]
     ]
     return InlineKeyboardMarkup(keyboard)
@@ -2405,6 +2411,7 @@ async def _back_to_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyboard = [
             [InlineKeyboardButton("👥 پلیرها", callback_data="admin_players"), InlineKeyboardButton("🏰 قبایل", callback_data="admin_tribes")],
             [InlineKeyboardButton("🛒 بازارچه", callback_data="admin_shop"), InlineKeyboardButton("📦 دارایی‌ها", callback_data="admin_inventory")],
+            [InlineKeyboardButton("🕶️ بازار سیاه", callback_data="admin_black_market")],
             [InlineKeyboardButton("💰 معادن", callback_data="admin_income"), InlineKeyboardButton("📜 سناریوها", callback_data="admin_scenarios")],
             [InlineKeyboardButton("📂 دسته‌بندی‌ها", callback_data="admin_categories"), InlineKeyboardButton("👑 ادمین‌ها", callback_data="admin_admins")],
             [InlineKeyboardButton("💬 پیام سراسری", callback_data="admin_broadcast"), InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]
@@ -2438,6 +2445,7 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
              InlineKeyboardButton("🏰 قبایل", callback_data="admin_tribes")],
             [InlineKeyboardButton("🛒 بازارچه", callback_data="admin_shop"),
              InlineKeyboardButton("📦 دارایی‌ها", callback_data="admin_inventory")],
+            [InlineKeyboardButton("🕶️ بازار سیاه", callback_data="admin_black_market")],
             [InlineKeyboardButton("💰 معادن", callback_data="admin_income"),
              InlineKeyboardButton("📜 سناریوها", callback_data="admin_scenarios")],
             [InlineKeyboardButton("📂 دسته‌بندی‌ها", callback_data="admin_categories"),
@@ -2744,44 +2752,46 @@ async def admin_gen_invite(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def admin_invite_expiry(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """تولید کد دعوت و نمایش آن"""
     ok_admin, _q = await _require_admin(update)
     if not ok_admin:
         return MAIN_MENU
     query = update.callback_query
-    await query.answer()
-    
+    if query:
+        await query.answer()
+
     try:
         raw = query.data.replace("admin_invite_expiry_", "")
         parts = raw.rsplit("_", 1)
         tribe_id = parts[0]
         hours = int(parts[1])
-        
+
         expires_hours = hours if hours > 0 else None
         code = generate_invite_code(tribe_id, expires_hours)
-        
+
         if code:
             tribe = get_tribe(tribe_id)
             expiry_text = f"{hours} ساعت" if hours > 0 else "بدون انقضا"
-            
-            await _safe_edit_text(query, 
-                f"✅ <b>کد دعوت تولید شد</b>\n\n"
-                f"🏰 قبیله: {safe_html(tribe.name)}\n"
+
+            text = (
+                "✅ <b>کد دعوت تولید شد</b>\n\n"
+                f"🏰 قبیله: {safe_html(tribe.name if tribe else tribe_id)}\n"
                 f"🔑 کد: <code>{safe_html(code)}</code>\n"
                 f"⏰ اعتبار: {expiry_text}\n\n"
-                f"این کد را به بازیکن مورد نظر بدهید.",
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("◀️ بازگشت", callback_data=f"admin_tribe_full_{tribe_id}")
-                ]]),
-                parse_mode='HTML'
+                "این کد را به بازیکن مورد نظر بدهید."
             )
-            logger.info(f"🔑 کد {code} برای {tribe.name} تولید شد")
-            return await _back_to_admin(update, context)
+            keyboard = [[InlineKeyboardButton("◀️ بازگشت به قبیله", callback_data=f"admin_tribe_full_{tribe_id}")]]
+            # نمایش واضح کد (بدون برگشت به پنل ادمین)
+            await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+            logger.info(f"🔑 کد {code} برای {tribe_id} تولید شد")
+            return MAIN_MENU
         else:
-            await query.answer("❌ خطا در تولید کد", show_alert=True)
-            return await _back_to_admin(update, context)
+            if query:
+                await query.answer("❌ خطا در تولید کد", show_alert=True)
+            return MAIN_MENU
     except Exception as e:
         logger.exception(f"❌ admin_invite_expiry error: {e}")
-        return await _back_to_admin(update, context)
+        return MAIN_MENU
 
 
 async def admin_list_invites(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4332,9 +4342,9 @@ async def admin_player_options(update: Update, context: ContextTypes.DEFAULT_TYP
         text += "</blockquote>"
 
         keyboard = [
-            [InlineKeyboardButton("💰 تغییر پول", callback_data=f"admin_change_money_{user_id}")],
-            [InlineKeyboardButton("🏰 تغییر قبیله", callback_data=f"admin_change_tribe_{user_id}")],
-            [InlineKeyboardButton("❌ حذف پلیر", callback_data=f"admin_delete_player_{user_id}")],
+            [InlineKeyboardButton("💰 تغییر پول", callback_data=f"admin_change_money_{player_id}")],
+            [InlineKeyboardButton("🏰 تغییر قبیله", callback_data=f"admin_change_tribe_{player_id}")],
+            [InlineKeyboardButton("❌ حذف پلیر", callback_data=f"admin_delete_player_{player_id}")],
             [InlineKeyboardButton("◀️ بازگشت به لیست", callback_data="admin_players")]
         ]
 
@@ -5202,6 +5212,544 @@ async def cmd_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     else:
         await update.message.reply_text("❌ خطا در برگشت به حالت عادی")
+
+# ━━━━━━━━━━━━━━━━━━━━ بازار سیاه ━━━━━━━━━━━━━━━━━━━━
+
+async def black_market_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+    user = get_user(update.effective_user.id)
+    if not user or not user.tribe_id:
+        if query:
+            await _safe_edit_text(query, "❌ ابتدا باید عضو یک قبیله باشید.", reply_markup=get_main_keyboard(), parse_mode='HTML')
+        return MAIN_MENU
+
+    text = (
+        "🕶️ <b>بازار سیاه</b>\n\n"
+        "<blockquote>"
+        "اینجا می‌تونی آیتم‌های خزانه‌ات رو به پلیرهای دیگه بفروشی یا ازشون بخری.\n"
+        "• حداکثر ۵ آگهی فعال برای هر پلیر\n"
+        "• آیتم هنگام ثبت آگهی از خزانه کم می‌شود\n"
+        "• لغو آگهی = برگشت آیتم به خزانه"
+        "</blockquote>"
+    )
+    keyboard = [
+        [InlineKeyboardButton("🛒 خرید", callback_data="bm_browse"),
+         InlineKeyboardButton("💰 فروش", callback_data="bm_sell")],
+        [InlineKeyboardButton("📋 آگهی‌های من", callback_data="bm_my")],
+        [InlineKeyboardButton("◀️ بازگشت", callback_data="back_main")]
+    ]
+    if query:
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    else:
+        await update.effective_chat.send_message(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    return MAIN_MENU
+
+
+async def bm_sell_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """نمایش آیتم‌های خزانه برای فروش در بازار سیاه"""
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+    try:
+        user = get_user(update.effective_user.id)
+        if not user or not user.tribe_id:
+            if query:
+                await query.answer("❌ ابتدا به یک کشور بپیوندید!", show_alert=True)
+            return MAIN_MENU
+
+        tribe = user.tribe
+        inventory = get_inventory(tribe.tribe_id) or []
+        valid_items = [inv for inv in inventory if (inv.quantity or 0) > 0 and inv.item]
+
+        text = "💰 <b>فروش آیتم در بازار سیاه</b>\n\n"
+        text += "<blockquote>آیتمی که می‌خواهید بفروشید را انتخاب کنید:</blockquote>\n\n"
+
+        if not valid_items:
+            text += "📦 خزانه شما خالی است. ابتدا از بازارچه خرید کنید."
+            keyboard = [[InlineKeyboardButton("◀️ بازگشت", callback_data="black_market")]]
+            await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+            return MAIN_MENU
+
+        groups = {}
+        for inv in valid_items:
+            cat = getattr(inv.item, 'category', None) or "سایر"
+            groups.setdefault(cat, []).append(inv)
+
+        for cat, items in groups.items():
+            text += f"<b>🔹 {safe_html(cat)}:</b>\n"
+            for inv in items:
+                text += f"<blockquote>• {safe_html(inv.item.name)}: {inv.quantity} عدد</blockquote>\n"
+            text += "\n"
+
+        # کیبورد ۲ ستونی (از id عددی آیتم استفاده می‌کنیم تا با جریان خرید/ثبت سازگار بماند)
+        keyboard = []
+        row = []
+        for idx, inv in enumerate(valid_items, 1):
+            short_name = inv.item.name[:10] + "..." if len(inv.item.name) > 10 else inv.item.name
+            row.append(InlineKeyboardButton(
+                f"{idx}. {short_name} ({inv.quantity})",
+                callback_data=f"bm_sell_item_{inv.item.id}"
+            ))
+            if len(row) == 2:
+                keyboard.append(row)
+                row = []
+        if row:
+            keyboard.append(row)
+
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="black_market")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ bm_sell_menu error: {e}")
+        return MAIN_MENU
+
+
+async def bm_sell_select_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+    try:
+        try:
+            item_db_id = int(query.data.replace("bm_sell_item_", ""))
+        except Exception:
+            if query:
+                await query.answer("❌ داده نامعتبر", show_alert=True)
+            return MAIN_MENU
+
+        user = get_user(update.effective_user.id)
+        if not user or not user.tribe_id:
+            if query:
+                await query.answer("❌ ابتدا به یک کشور بپیوندید!", show_alert=True)
+            return MAIN_MENU
+
+        tribe = user.tribe
+        inventory = get_inventory(tribe.tribe_id) or []
+        inv = next((i for i in inventory if i.item and getattr(i.item, 'id', None) == item_db_id), None)
+
+        if not inv or (inv.quantity or 0) <= 0:
+            if query:
+                await query.answer("❌ شما این آیتم را در خزانه ندارید!", show_alert=True)
+            return MAIN_MENU
+
+        item = inv.item
+        context.user_data['bm_item_db_id'] = item.id
+        context.user_data['bm_item_name'] = item.name
+        context.user_data['bm_have'] = inv.quantity
+
+        text = f"💰 <b>فروش {safe_html(item.name)}</b>\n\n"
+        text += "<blockquote>"
+        text += f"📦 موجودی شما: {inv.quantity} عدد\n"
+        text += "</blockquote>\n\n"
+        text += "چند عدد می‌خواهید بفروشید؟ (عدد را وارد کنید)"
+
+        await _safe_edit_text(
+            query, text,
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("◀️ بازگشت", callback_data="bm_sell")
+            ]]),
+            parse_mode='HTML'
+        )
+        return BM_ENTERING_QTY
+    except Exception as e:
+        logger.exception(f"❌ bm_sell_select_item error: {e}")
+        return MAIN_MENU
+
+
+async def bm_receive_qty(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    if not msg:
+        return BM_ENTERING_QTY
+    try:
+        qty = int((msg.text or "").strip())
+    except Exception:
+        await msg.reply_text("❌ عدد معتبر وارد کنید.")
+        return BM_ENTERING_QTY
+    have = int(context.user_data.get('bm_have', 0))
+    if qty <= 0 or qty > have:
+        await msg.reply_text(f"❌ تعداد نامعتبر است. (موجودی: {have})")
+        return BM_ENTERING_QTY
+    context.user_data['bm_qty'] = qty
+    await msg.reply_text("✅ تعداد ثبت شد.\n\n💵 قیمت هر واحد را وارد کنید (سکه):\nمثال: 500")
+    return BM_ENTERING_PRICE
+
+
+async def bm_receive_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    if not msg:
+        return BM_ENTERING_PRICE
+    try:
+        price = float((msg.text or "").strip().replace(',', ''))
+    except Exception:
+        await msg.reply_text("❌ قیمت نامعتبر است. عدد وارد کنید.")
+        return BM_ENTERING_PRICE
+    if price <= 0:
+        await msg.reply_text("❌ قیمت باید بیشتر از 0 باشد.")
+        return BM_ENTERING_PRICE
+
+    user = get_user(update.effective_user.id)
+    if not user or not user.tribe_id:
+        await msg.reply_text("❌ ابتدا باید عضو قبیله باشید.")
+        return MAIN_MENU
+
+    item_db_id = context.user_data.get('bm_item_db_id')
+    qty = int(context.user_data.get('bm_qty', 0))
+    item_name = context.user_data.get('bm_item_name', 'آیتم')
+    if not item_db_id or qty <= 0:
+        await msg.reply_text("❌ اطلاعات فروش ناقص است. دوباره تلاش کنید.")
+        return MAIN_MENU
+
+    my_listings = get_user_active_listings(update.effective_user.id) or []
+    try:
+        from config import BLACK_MARKET_MAX_LISTINGS
+        max_listings = int(BLACK_MARKET_MAX_LISTINGS)
+    except Exception:
+        max_listings = 5
+    if len(my_listings) >= max_listings:
+        await msg.reply_text("❌ شما به حد مجاز ۵ آگهی رسیده‌اید. لطفاً ابتدا یکی از آگهی‌های خود را از بخش «آگهی‌های من» حذف کنید.")
+        return MAIN_MENU
+
+    res = add_black_market_listing(update.effective_user.id, int(item_db_id), qty, price)
+    if not res or not res[0]:
+        err = res[1] if res and len(res) > 1 else "خطا"
+        await msg.reply_text(f"❌ {safe_html(err)}", parse_mode='HTML')
+        return MAIN_MENU
+
+    total = qty * price
+    await msg.reply_text(
+        f"✅ <b>آگهی ثبت شد</b>\n\n"
+        f"<blockquote>📦 {safe_html(item_name)}\n🔢 تعداد: {qty}\n💵 قیمت واحد: {price:,.0f}\n💰 کل: {total:,.0f}</blockquote>",
+        parse_mode='HTML'
+    )
+
+    # post to channel
+    try:
+        from config import BLACK_MARKET_BANNER_FILE_ID, CHANNEL_ID
+        seller_name = update.effective_user.username or update.effective_user.full_name or str(update.effective_user.id)
+        tribe_name = user.tribe.name if user.tribe else "-"
+        caption = (
+            "🕶️ <b>آگهی جدید بازار سیاه</b>\n\n"
+            f"<blockquote>"
+            f"👤 فروشنده: {safe_html(seller_name)}\n"
+            f"🏰 قبیله: {safe_html(tribe_name)}\n"
+            f"📦 آیتم: {safe_html(item_name)}\n"
+            f"🔢 تعداد: {qty}\n"
+            f"💵 قیمت واحد: {price:,.0f} سکه\n"
+            f"💰 قیمت کل: {total:,.0f} سکه"
+            f"</blockquote>"
+        )
+        if BLACK_MARKET_BANNER_FILE_ID and str(BLACK_MARKET_BANNER_FILE_ID).strip() and "PASTE_FILE_ID_HERE" not in str(BLACK_MARKET_BANNER_FILE_ID):
+            await context.bot.send_photo(chat_id=CHANNEL_ID, photo=BLACK_MARKET_BANNER_FILE_ID, caption=caption, parse_mode='HTML')
+        else:
+            await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode='HTML')
+    except Exception as e:
+        logger.warning(f"BM channel post failed: {e}")
+
+    for k in ['bm_item_db_id', 'bm_item_name', 'bm_have', 'bm_qty']:
+        context.user_data.pop(k, None)
+    return MAIN_MENU
+
+
+async def bm_my_listings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+    listings = get_user_active_listings(update.effective_user.id) or []
+    text = "📋 <b>آگهی‌های من</b>\n\n"
+    if not listings:
+        text += "<blockquote>آگهی فعالی ندارید.</blockquote>"
+    buttons = []
+    for idx, l in enumerate(listings, start=1):
+        iname = l.item.name if l.item else "?"
+        total = (l.price_per_unit or 0) * (l.quantity or 0)
+        text += (
+            f"<blockquote><b>{idx}. {safe_html(iname)}</b>\n"
+            f"🔢 {l.quantity} | 💵 واحد: {l.price_per_unit:,.0f} | 💰 کل: {total:,.0f}</blockquote>\n"
+        )
+        buttons.append(InlineKeyboardButton(f"🗑️ حذف {idx}", callback_data=f"bm_cancel_{l.id}"))
+    keyboard = []
+    row = []
+    for b in buttons:
+        row.append(b)
+        if len(row) == 2:
+            keyboard.append(row); row = []
+    if row:
+        keyboard.append(row)
+    keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="black_market")])
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    return MAIN_MENU
+
+
+async def bm_cancel_listing_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+    try:
+        listing_id = int(query.data.replace("bm_cancel_", ""))
+    except ValueError:
+        return MAIN_MENU
+    ok, msg = cancel_black_market_listing(listing_id, update.effective_user.id)
+    if query:
+        await query.answer(msg, show_alert=True)
+    return await bm_my_listings(update, context)
+
+
+async def bm_browse_listings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+    listings = get_active_black_market_listings(exclude_user_id=update.effective_user.id) or []
+    text = "🛒 <b>خرید از بازار سیاه</b>\n\n"
+    if not listings:
+        text += "<blockquote>آگهی فعالی وجود ندارد.</blockquote>"
+    buttons = []
+    for idx, l in enumerate(listings[:20], start=1):
+        iname = l.item.name if l.item else "?"
+        try:
+            seller_tribe = l.seller.tribe.name if l.seller and l.seller.tribe else None
+            seller_name = seller_tribe or (l.seller.username if l.seller and l.seller.username else (str(l.seller.user_id) if l.seller else "?"))
+        except Exception:
+            seller_name = (l.seller.username if getattr(l, 'seller', None) and l.seller.username else (str(getattr(l.seller,'user_id','?')) if getattr(l,'seller',None) else "?"))
+        total = (l.price_per_unit or 0) * (l.quantity or 0)
+        text += (
+            f"<blockquote><b>{idx}. {safe_html(iname)}</b>\n"
+            f"👤 {safe_html(seller_name)} | 🔢 {l.quantity}\n"
+            f"💵 واحد: {l.price_per_unit:,.0f} | 💰 کل: {total:,.0f}</blockquote>\n"
+        )
+        buttons.append(InlineKeyboardButton(f"{idx}. {iname[:12]}", callback_data=f"bm_buy_{l.id}"))
+    keyboard = []
+    row = []
+    for b in buttons:
+        row.append(b)
+        if len(row) == 2:
+            keyboard.append(row); row = []
+    if row:
+        keyboard.append(row)
+    keyboard.append([InlineKeyboardButton("◀️ بازگشت", callback_data="black_market")])
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    return MAIN_MENU
+
+
+async def bm_buy_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+    try:
+        listing_id = int(query.data.replace("bm_buy_", ""))
+    except ValueError:
+        return MAIN_MENU
+    listings = get_active_black_market_listings() or []
+    listing = next((l for l in listings if l.id == listing_id), None)
+    if not listing:
+        await _safe_edit_text(query, "❌ این آگهی دیگر فعال نیست.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="bm_browse")]]), parse_mode='HTML')
+        return MAIN_MENU
+    iname = listing.item.name if listing.item else "?"
+    total = (listing.price_per_unit or 0) * (listing.quantity or 0)
+    text = (
+        f"🛒 <b>تأیید خرید</b>\n\n"
+        f"<blockquote>📦 {safe_html(iname)}\n🔢 تعداد: {listing.quantity}\n💰 قیمت کل: {total:,.0f} سکه</blockquote>"
+    )
+    keyboard = [
+        [InlineKeyboardButton("✅ تأیید خرید", callback_data=f"bm_buyok_{listing_id}")],
+        [InlineKeyboardButton("❌ انصراف", callback_data="bm_browse")]
+    ]
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    return MAIN_MENU
+
+
+async def bm_buy_execute(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+    try:
+        listing_id = int(query.data.replace("bm_buyok_", ""))
+    except ValueError:
+        return MAIN_MENU
+    res = buy_black_market_listing(listing_id, update.effective_user.id)
+    ok = bool(res and res[0])
+    msg = res[1] if res and len(res) > 1 else ""
+    meta = res[2] if res and len(res) > 2 and isinstance(res[2], dict) else {}
+    if not ok:
+        await _safe_edit_text(query, f"❌ {safe_html(msg)}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت", callback_data="bm_browse")]]), parse_mode='HTML')
+        return MAIN_MENU
+
+    text = (
+        "✅ <b>خرید انجام شد</b>\n\n"
+        f"<blockquote>📦 {safe_html(meta.get('item_name','آیتم'))}\n"
+        f"🔢 {meta.get('quantity',0)}\n"
+        f"💰 {float(meta.get('total_price',0)):,.0f} سکه</blockquote>"
+    )
+    await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ بازگشت به بازار سیاه", callback_data="black_market")]]), parse_mode='HTML')
+
+    seller_id = meta.get('seller_user_id')
+    if seller_id:
+        try:
+            buyer_name = update.effective_user.username or update.effective_user.full_name or str(update.effective_user.id)
+            await context.bot.send_message(
+                chat_id=seller_id,
+                text=(
+                    "🕶️ <b>آگهی بازار سیاه شما خرید شد!</b>\n\n"
+                    f"<blockquote>📦 {safe_html(meta.get('item_name','آیتم'))}\n"
+                    f"🔢 {meta.get('quantity',0)}\n"
+                    f"💰 {float(meta.get('total_price',0)):,.0f} سکه\n"
+                    f"👤 خریدار: {safe_html(buyer_name)}</blockquote>"
+                ),
+                parse_mode='HTML'
+            )
+        except Exception as e:
+            logger.warning(f"BM seller notify failed: {e}")
+    return MAIN_MENU
+
+# ━━━━━━━━━━━━━━━━━━━━ Admin Black Market ━━━━━━━━━━━━━━━━━━━━
+
+async def admin_black_market(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+    if not is_admin(query.from_user.id):
+        if query:
+            await query.answer("❌ دسترسی غیرمجاز", show_alert=True)
+        return MAIN_MENU
+
+    try:
+        data = query.data if query else ""
+        page = 0
+        if data.startswith("admin_bm_page_"):
+            try:
+                page = int(data.replace("admin_bm_page_", ""))
+            except ValueError:
+                page = 0
+
+        from database import get_active_black_market_listings
+        listings = get_active_black_market_listings() or []
+        total = len(listings)
+
+        ITEMS_PER_PAGE = 10
+        total_pages = (total + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE
+        if total_pages <= 0:
+            total_pages = 1
+            page = 0
+        if page < 0:
+            page = 0
+        if page >= total_pages:
+            page = total_pages - 1
+
+        start_idx = page * ITEMS_PER_PAGE
+        end_idx = start_idx + ITEMS_PER_PAGE
+        page_items = listings[start_idx:end_idx]
+
+        text = "🕶️ <b>مدیریت بازار سیاه</b>\n"
+        if total_pages > 1:
+            text += f"📄 صفحه {page + 1} از {total_pages}\n"
+        text += f"📊 تعداد کل آگهی‌ها: {total}\n\n"
+
+        if not page_items:
+            text += "<blockquote>هیچ آگهی فعالی وجود ندارد.</blockquote>"
+
+        keyboard = []
+        row = []
+
+        for idx, listing in enumerate(page_items, start=start_idx + 1):
+            try:
+                seller_tribe = listing.seller.tribe.name if listing.seller and listing.seller.tribe else None
+                seller_name = seller_tribe or (listing.seller.username if listing.seller else "نامشخص")
+            except Exception:
+                seller_name = listing.seller.username if getattr(listing, 'seller', None) else "نامشخص"
+            item_name = listing.item.name if listing.item else "نامشخص"
+            total_price = (listing.price_per_unit or 0) * (listing.quantity or 0)
+
+            text += "<blockquote>"
+            text += f"<b>{idx}. {safe_html(item_name)}</b> (تعداد: {listing.quantity})\n"
+            text += f"👤 فروشنده: {safe_html(seller_name)}\n"
+            text += f"💵 قیمت واحد: {listing.price_per_unit:,.0f} | کل: {total_price:,.0f}\n"
+            text += "</blockquote>\n"
+
+            row.append(InlineKeyboardButton(f"❌ حذف {idx}", callback_data=f"admin_bm_del_{listing.id}"))
+            if len(row) == 2:
+                keyboard.append(row)
+                row = []
+
+        if row:
+            keyboard.append(row)
+
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"admin_bm_page_{page-1}"))
+            nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="admin_noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"admin_bm_page_{page+1}"))
+            keyboard.append(nav)
+
+        keyboard.append([InlineKeyboardButton("◀️ بازگشت به پنل", callback_data="admin_panel")])
+
+        await _safe_edit_text(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        return MAIN_MENU
+    except Exception as e:
+        logger.exception(f"❌ admin_black_market error: {e}")
+        return MAIN_MENU
+
+
+async def admin_bm_delete(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+    if not is_admin(query.from_user.id):
+        if query:
+            await query.answer("❌ دسترسی غیرمجاز", show_alert=True)
+        return MAIN_MENU
+
+    try:
+        listing_id = int(query.data.replace("admin_bm_del_", ""))
+
+        # Admin delete: return item to seller tribe inventory, then deactivate listing.
+        from database import SessionLocal
+        from models import BlackMarketListing, Inventory, User
+        session = SessionLocal()
+        try:
+            listing = session.query(BlackMarketListing).filter(
+                BlackMarketListing.id == listing_id,
+                BlackMarketListing.is_active == True
+            ).first()
+            if not listing:
+                if query:
+                    await query.answer("❌ آگهی یافت نشد/فعال نیست", show_alert=True)
+                return await admin_black_market(update, context)
+
+            seller = session.query(User).filter(User.id == listing.seller_id).first()
+            if seller and seller.tribe_id:
+                inv = session.query(Inventory).filter(
+                    Inventory.tribe_id == seller.tribe_id,
+                    Inventory.item_id == listing.item_id
+                ).first()
+                if inv:
+                    inv.quantity += listing.quantity
+                else:
+                    session.add(Inventory(tribe_id=seller.tribe_id, item_id=listing.item_id, quantity=listing.quantity))
+
+            listing.is_active = False
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        if query:
+            await query.answer("✅ آگهی حذف شد و آیتم به خزانه فروشنده برگشت.", show_alert=True)
+
+        # refresh page 0
+        query.data = "admin_bm_page_0"
+        return await admin_black_market(update, context)
+    except Exception as e:
+        logger.exception(f"❌ admin_bm_delete error: {e}")
+        return MAIN_MENU
 def main():
     """تابع اصلی برای راه‌اندازی ربات"""
     
@@ -5263,6 +5811,14 @@ def main():
                 CallbackQueryHandler(scenario_locked, pattern="^scenario_locked_"),
                 CallbackQueryHandler(transfer_menu, pattern="^transfer$"),
                 CallbackQueryHandler(show_profile, pattern="^profile$"),
+                CallbackQueryHandler(black_market_menu, pattern="^black_market$"),
+                CallbackQueryHandler(bm_sell_menu, pattern="^bm_sell$"),
+                CallbackQueryHandler(bm_sell_select_item, pattern="^bm_sell_item_"),
+                CallbackQueryHandler(bm_my_listings, pattern="^bm_my$"),
+                CallbackQueryHandler(bm_cancel_listing_handler, pattern="^bm_cancel_"),
+                CallbackQueryHandler(bm_browse_listings, pattern="^bm_browse$"),
+                CallbackQueryHandler(bm_buy_execute, pattern="^bm_buyok_"),
+                CallbackQueryHandler(bm_buy_confirm, pattern="^bm_buy_"),
                 CallbackQueryHandler(tutorial, pattern="^tutorial$"),
                 CallbackQueryHandler(tutorial_topic, pattern="^tut_"),
                 CallbackQueryHandler(admin_panel, pattern="^admin_panel$"),
@@ -5316,6 +5872,9 @@ def main():
                 CallbackQueryHandler(admin_manage_shop, pattern="^admin_shop_team_"),
                 CallbackQueryHandler(admin_manage_shop, pattern="^admin_shop_page_"),
                 CallbackQueryHandler(admin_manage_shop, pattern="^admin_shop$"),
+                CallbackQueryHandler(admin_black_market, pattern="^admin_bm_page_"),
+                CallbackQueryHandler(admin_bm_delete, pattern="^admin_bm_del_"),
+                CallbackQueryHandler(admin_black_market, pattern="^admin_black_market$"),
                 CallbackQueryHandler(admin_item_details, pattern="^admin_item_"),
                 CallbackQueryHandler(admin_add_item, pattern="^admin_add_item$"),
                 CallbackQueryHandler(admin_add_item_team, pattern="^admin_add_item_team_"),
@@ -5429,6 +5988,14 @@ def main():
             ADMIN_ENTERING_MONEY: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, process_money_change),
                 CallbackQueryHandler(go_back, pattern="^admin_players$"),
+            ],
+            BM_ENTERING_QTY: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, bm_receive_qty),
+                CallbackQueryHandler(black_market_menu, pattern="^black_market$")
+            ],
+            BM_ENTERING_PRICE: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, bm_receive_price),
+                CallbackQueryHandler(black_market_menu, pattern="^black_market$")
             ],
             ADMIN_ENTERING_REJECT_REASON: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, enter_reject_reason),
