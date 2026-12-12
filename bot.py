@@ -217,6 +217,10 @@ async def anti_spam_middleware(update: Update, context: ContextTypes.DEFAULT_TYP
         user_last_click_time[user_id] = current_time
         
     elif update.message and update.message.text:
+        # 👇 این دو خط جدید: اگر پیام توی گروه بود، محدودیت پیام رو اعمال نکن
+        if update.message.chat.type != 'private':
+            return
+
         state = context.user_data.get('_current_state')
         if state and str(state).startswith(('BM_', 'SHOP_', 'SCENARIO_', 'ADMIN_')):
             return
